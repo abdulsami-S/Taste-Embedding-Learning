@@ -1,13 +1,12 @@
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
 from sentence_transformers import SentenceTransformer
-import sys
-import os
 
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from src.projector import Projector
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ALPHA = 0.5
 df = None
 final = None
@@ -16,11 +15,13 @@ proj = None
 
 def load_all():
     global df, final, base, proj
-    df = pd.read_pickle("data/processed/recipes_10k.pkl")
-    final = np.load("data/processed/embeddings_final.npy")
+    df = pd.read_pickle(PROJECT_ROOT / "data" / "processed" / "recipes_10k.pkl")
+    final = np.load(PROJECT_ROOT / "data" / "processed" / "embeddings_final.npy")
     base = SentenceTransformer("all-MiniLM-L6-v2")
     proj = Projector()
-    proj.load_state_dict(torch.load("results/taste_projector.pt", map_location="cpu"))
+    proj.load_state_dict(
+        torch.load(PROJECT_ROOT / "results" / "taste_projector.pt", map_location="cpu")
+    )
     proj.eval()
 
 def embed_text(text: str) -> np.ndarray:

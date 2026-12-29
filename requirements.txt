@@ -1,7 +1,15 @@
-pandas
+# Core ML & embeddings
+pandas>=3.0
 numpy
 scikit-learn
 sentence-transformers
 torch
 umap-learn
 matplotlib
+
+# Web backend (FastAPI)
+fastapi
+uvicorn[standard]
+python-dotenv
+anthropic
+pydantic

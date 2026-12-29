@@ -1,3 +1,4 @@
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -5,13 +6,17 @@ import umap
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MultiLabelBinarizer
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
+RESULTS_DIR = PROJECT_ROOT / "results"
+RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 ALPHA = 0.5   # weight on the raw embedding
 
-df = pd.read_pickle("data/processed/recipes_10k.pkl")
-raw = np.load("data/processed/embeddings_text_A.npy")
-learned = np.load("data/processed/embeddings_taste.npy")
+df = pd.read_pickle(PROCESSED_DIR / "recipes_10k.pkl")
+raw = np.load(PROCESSED_DIR / "embeddings_text_A.npy")
+learned = np.load(PROCESSED_DIR / "embeddings_taste.npy")
 final = np.hstack([np.sqrt(ALPHA) * raw, np.sqrt(1 - ALPHA) * learned])
-np.save("data/processed/embeddings_final.npy", final)
+np.save(PROCESSED_DIR / "embeddings_final.npy", final)
 
 PRIORITY = ["dessert", "breakfast", "salad", "soup", "casserole", "side", "lunch", "dinner"]
 def main_category(terms):
@@ -54,8 +59,8 @@ overall = pd.DataFrame(overall).round(3)
 per_cat = pd.DataFrame(per_cat).round(3)
 print(overall.to_string(index=False))
 print("\n", per_cat)
-overall.to_csv("results/final_results.csv", index=False)
-per_cat.to_csv("results/per_category_results.csv")
+overall.to_csv(RESULTS_DIR / "final_results.csv", index=False)
+per_cat.to_csv(RESULTS_DIR / "per_category_results.csv")
 
 # ---- Figure 1: per-category comparison ----
 ax = per_cat.plot.bar(figsize=(10, 5))
@@ -64,7 +69,7 @@ ax.set_ylabel("category match@10 (held-out recipes)")
 ax.set_title("Neighbor category match by model")
 ax.legend()
 plt.tight_layout()
-plt.savefig("results/per_category_comparison.png", dpi=200)
+plt.savefig(RESULTS_DIR / "per_category_comparison.png", dpi=200)
 plt.close()
 
 # ---- Figure 2: map of the final embedding space ----
@@ -77,5 +82,5 @@ plt.legend(markerscale=4)
 plt.title("Final taste embedding (blend)")
 plt.xticks([]); plt.yticks([])
 plt.tight_layout()
-plt.savefig("results/final_embedding_map.png", dpi=200)
+plt.savefig(RESULTS_DIR / "final_embedding_map.png", dpi=200)
 print("saved results figures")

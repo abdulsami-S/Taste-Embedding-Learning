@@ -176,22 +176,29 @@ The repository includes a full-stack interactive web application built on top of
 
 ---
 
-## 🛠️ How to run
+## 🛠️ How to run (macOS / Linux & Windows)
 
-1. Activate your virtual environment (if you set one up):
-```bash
-   source venv/bin/activate
-```
-2. Download the dataset from the Kaggle link above and save it as `data/raw/recipes.csv`.
-3. Install dependencies:
-```bash
+1. Create and activate a virtual environment:
+   - **macOS / Linux**:
+     ```bash
+     python3 -m venv .venv
+     source .venv/bin/activate
+     ```
+   - **Windows (PowerShell)**:
+     ```powershell
+     py -3.13 -m venv .venv
+     .\.venv\Scripts\Activate.ps1
+     ```
+2. Download the dataset from the Kaggle link above and save it as `data/raw/recipes.csv` (skip if already present).
+3. Install dependencies (all ML + web backend dependencies are in the single root `requirements.txt`):
+   ```bash
    pip install -r requirements.txt
-   pip install -r server/requirements.txt   # For the web backend
-```
-4. Configure environment variables (optional, for LLM chat):
-   Copy `.env.example` to `.env` and add your Anthropic API key.
-5. Run the pipeline from the project root:
-```bash
+   ```
+   > **Note:** On Windows without an NVIDIA GPU or if you hit a `VCRUNTIME140_THREADS.dll` error with newer PyTorch wheels, install a CPU wheel first: `pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu`. `pandas>=3.0` is required to read `data/processed/recipes_10k.pkl`.
+4. Configure environment variables (optional, for Claude LLM chat):
+   Copy `.env.example` to `.env`, set `LLM_PROVIDER=anthropic`, and add your `ANTHROPIC_API_KEY`.
+5. Run the pipeline from the project root (all scripts use cross-platform `pathlib` paths):
+   ```bash
    python src/prepare_data.py        # clean data, sample 10k recipes, build text versions
    python src/embed_recipes.py       # baseline embeddings for text A and B
    python src/compare_recipes.py     # burger / pizza / cake / dosa similarity (raw)
@@ -202,13 +209,14 @@ The repository includes a full-stack interactive web application built on top of
    python src/blend_eval.py          # sweep the raw/learned blend weight
    python src/final_report.py        # final tables and figures
    python src/recommend.py "Recipe name" "ingredient 1, ingredient 2, ..."
-```
+   ```
 6. Start the web application:
-```bash
+   ```bash
    uvicorn server.app:app --reload --port 8000
-```
+   ```
+   Then open `http://localhost:8000` in your browser.
 
-Developed with Python 3.14 on macOS. Random seeds are fixed (42) for sampling, the train/test split, and training.
+Works on both **macOS** and **Windows** (Python 3.13 / 3.14). Random seeds are fixed (42) for sampling, the train/test split, and training.
 
 ---
 
@@ -228,8 +236,7 @@ taste-embedding-learning/
 ├── server/
 │   ├── app.py
 │   ├── chat.py
-│   ├── retrieval.py
-│   └── requirements.txt
+│   └── retrieval.py
 ├── data/
 │   ├── raw/recipes.csv              (not in repo)
 │   └── processed/                   (not in repo)

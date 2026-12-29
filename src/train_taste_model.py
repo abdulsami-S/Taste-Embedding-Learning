@@ -1,3 +1,4 @@
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
@@ -5,14 +6,22 @@ import torch.nn as nn
 import torch.nn.functional as F
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MultiLabelBinarizer
-from projector import Projector
+try:
+    from src.projector import Projector
+except ImportError:
+    from projector import Projector
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
+RESULTS_DIR = PROJECT_ROOT / "results"
+RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
 torch.manual_seed(42)
 np.random.seed(42)
 
 # ---------- Load data ----------
-df = pd.read_pickle("data/processed/recipes_10k.pkl")
-X = np.load("data/processed/embeddings_text_A.npy").astype(np.float32)
+df = pd.read_pickle(PROCESSED_DIR / "recipes_10k.pkl")
+X = np.load(PROCESSED_DIR / "embeddings_text_A.npy").astype(np.float32)
 
 PRIORITY = ["dessert", "breakfast", "salad", "soup", "casserole", "side", "lunch", "dinner"]
 def main_category(terms):
@@ -103,6 +112,6 @@ for epoch in range(1, EPOCHS + 1):
 model.eval()
 with torch.no_grad():
     all_z = model(torch.tensor(X)).numpy()
-np.save("data/processed/embeddings_taste.npy", all_z)
-torch.save(model.state_dict(), "results/taste_projector.pt")
+np.save(PROCESSED_DIR / "embeddings_taste.npy", all_z)
+torch.save(model.state_dict(), RESULTS_DIR / "taste_projector.pt")
 print("saved embeddings_taste.npy and taste_projector.pt")

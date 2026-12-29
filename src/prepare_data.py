@@ -1,7 +1,12 @@
 import ast
+from pathlib import Path
 import pandas as pd
 
-df = pd.read_csv("data/raw/recipes.csv")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
+PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+
+df = pd.read_csv(PROJECT_ROOT / "data" / "raw" / "recipes.csv")
 
 # 1. Sample for speed
 df = df.sample(n=10000, random_state=42).reset_index(drop=True)
@@ -41,7 +46,7 @@ df["text_B"] = df.apply(
 
 # 6. Save for the next step
 df[["id", "name", "ingredients", "tags", "search_terms", "text_A", "text_B"]] \
-    .to_pickle("data/processed/recipes_10k.pkl")
+    .to_pickle(PROCESSED_DIR / "recipes_10k.pkl")
 
 print(df.shape)
 print(df["text_A"].iloc[0])

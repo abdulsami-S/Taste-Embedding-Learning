@@ -1,14 +1,22 @@
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MultiLabelBinarizer
 from sentence_transformers import SentenceTransformer
-from projector import Projector
+try:
+    from src.projector import Projector
+except ImportError:
+    from projector import Projector
 
-df = pd.read_pickle("data/processed/recipes_10k.pkl")
-raw = np.load("data/processed/embeddings_text_A.npy")
-learned = np.load("data/processed/embeddings_taste.npy")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
+RESULTS_DIR = PROJECT_ROOT / "results"
+
+df = pd.read_pickle(PROCESSED_DIR / "recipes_10k.pkl")
+raw = np.load(PROCESSED_DIR / "embeddings_text_A.npy")
+learned = np.load(PROCESSED_DIR / "embeddings_taste.npy")
 
 PRIORITY = ["dessert", "breakfast", "salad", "soup", "casserole", "side", "lunch", "dinner"]
 def main_category(terms):
@@ -44,7 +52,7 @@ def heldout_eval(vecs, k=10):
 # ---- Custom dishes (not in the dataset) ----
 base = SentenceTransformer("all-MiniLM-L6-v2")
 proj = Projector()
-proj.load_state_dict(torch.load("results/taste_projector.pt"))
+proj.load_state_dict(torch.load(RESULTS_DIR / "taste_projector.pt", map_location="cpu"))
 proj.eval()
 
 def embed_new(text):
@@ -79,4 +87,4 @@ for a in [0.0, 0.25, 0.5, 0.75, 1.0]:          # a = weight on the raw embedding
 
 out = pd.DataFrame(rows).round(3)
 print(out.to_string(index=False))
-out.to_csv("results/blend_sweep.csv", index=False)
+out.to_csv(RESULTS_DIR / "blend_sweep.csv", index=False)

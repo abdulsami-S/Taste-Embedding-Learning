@@ -1,7 +1,13 @@
+from pathlib import Path
 import numpy as np
 import pandas as pd
 
-df = pd.read_pickle("data/processed/recipes_10k.pkl")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
+RESULTS_DIR = PROJECT_ROOT / "results"
+RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+
+df = pd.read_pickle(PROCESSED_DIR / "recipes_10k.pkl")
 
 PRIORITY = ["dessert", "breakfast", "salad", "soup", "casserole", "side", "lunch", "dinner"]
 
@@ -43,7 +49,7 @@ chance = float((p ** 2).sum())
 
 rows = []
 for version in ["text_A", "text_B"]:
-    vectors = np.load(f"data/processed/embeddings_{version}.npy")
+    vectors = np.load(PROCESSED_DIR / f"embeddings_{version}.npy")
     same_cat, jaccard = evaluate(vectors, k=10)
     rows.append({"version": version,
                  "category_match@10": same_cat.mean(),
@@ -54,4 +60,4 @@ for version in ["text_A", "text_B"]:
 results = pd.DataFrame(rows)
 results.loc[len(results)] = ["random (chance)", chance, np.nan]
 print("\n", results.round(3))
-results.to_csv("results/knn_evaluation.csv", index=False)
+results.to_csv(RESULTS_DIR / "knn_evaluation.csv", index=False)

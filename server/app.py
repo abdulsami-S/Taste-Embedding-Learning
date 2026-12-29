@@ -4,10 +4,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 from contextlib import asynccontextmanager
-import os
+from pathlib import Path
 
 from server.retrieval import load_all, embed_recipe, embed_text, top_k, get_recipe_count
 from server.chat import get_intent_and_query, generate_reply
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CLIENT_DIR = PROJECT_ROOT / "client"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -85,5 +88,5 @@ async def chat(req: ChatRequest):
         raise HTTPException(status_code=500, detail="Internal server error during chat processing")
 
 # Mount client folder as static files
-if os.path.isdir("client"):
-    app.mount("/", StaticFiles(directory="client", html=True), name="client")
+if CLIENT_DIR.is_dir():
+    app.mount("/", StaticFiles(directory=str(CLIENT_DIR), html=True), name="client")

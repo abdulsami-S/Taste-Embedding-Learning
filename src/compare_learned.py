@@ -1,16 +1,24 @@
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
 from sentence_transformers import SentenceTransformer
-from projector import Projector
+try:
+    from src.projector import Projector
+except ImportError:
+    from projector import Projector
 
-df = pd.read_pickle("data/processed/recipes_10k.pkl")
-raw = np.load("data/processed/embeddings_text_A.npy")
-learned = np.load("data/processed/embeddings_taste.npy")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
+RESULTS_DIR = PROJECT_ROOT / "results"
+
+df = pd.read_pickle(PROCESSED_DIR / "recipes_10k.pkl")
+raw = np.load(PROCESSED_DIR / "embeddings_text_A.npy")
+learned = np.load(PROCESSED_DIR / "embeddings_taste.npy")
 
 base = SentenceTransformer("all-MiniLM-L6-v2")
 proj = Projector()
-proj.load_state_dict(torch.load("results/taste_projector.pt"))
+proj.load_state_dict(torch.load(RESULTS_DIR / "taste_projector.pt", map_location="cpu"))
 proj.eval()
 
 def embed_new(text):
@@ -37,7 +45,7 @@ rows = [
 ]
 table = pd.DataFrame(rows, columns=["pair", "raw_similarity", "learned_similarity"]).round(3)
 print(table.to_string(index=False))
-table.to_csv("results/burger_dosa_comparison.csv", index=False)
+table.to_csv(RESULTS_DIR / "burger_dosa_comparison.csv", index=False)
 
 def top_k(vectors, q, k=5):
     scores = vectors @ q

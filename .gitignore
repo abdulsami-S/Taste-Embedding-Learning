@@ -1,8 +1,21 @@
+# Virtual environments
 .venv/
+venv/
+
+# Data & generated artifacts
 data/raw/
 data/processed/
 *.pkl
 *.npy
+
+# Python cache & env
 __pycache__/
-.DS_Store
+*.py[cod]
 .env
+
+# OS metadata (macOS & Windows)
+.DS_Store
+._*
+__MACOSX/
+Thumbs.db
+Desktop.ini

@@ -1,9 +1,13 @@
+from pathlib import Path
 import numpy as np
 import pandas as pd
 from sentence_transformers import SentenceTransformer
 
-df = pd.read_pickle("data/processed/recipes_10k.pkl")
-vectors = np.load("data/processed/embeddings_text_A.npy")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
+
+df = pd.read_pickle(PROCESSED_DIR / "recipes_10k.pkl")
+vectors = np.load(PROCESSED_DIR / "embeddings_text_A.npy")
 model = SentenceTransformer("all-MiniLM-L6-v2")
 
 def embed(text):

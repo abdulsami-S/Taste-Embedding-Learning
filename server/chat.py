@@ -160,6 +160,7 @@ def _format_fallback_reply(
     results: list[dict],
     filters: list[str] | None = None,
     matched_name: str | None = None,
+    matched_count: int = 0,
     matched_satisfies_filters: bool = True,
 ) -> str:
     if not results:
@@ -168,7 +169,9 @@ def _format_fallback_reply(
         return "No matching recipes found."
 
     if matched_name:
-        if matched_satisfies_filters:
+        if matched_count > 1:
+            header = f'Matched {matched_count} recipes (top: "{matched_name}") and averaged their embeddings to find similar recipes'
+        elif matched_satisfies_filters:
             header = f'Matched "{matched_name}" and used its ingredients to find similar recipes'
         else:
             header = f'Using ingredients from "{matched_name}" to find similar recipes'
@@ -188,6 +191,7 @@ def generate_reply(
     results: list[dict],
     filters: list[str] | None = None,
     matched_name: str | None = None,
+    matched_count: int = 0,
     matched_satisfies_filters: bool = True,
     not_found_name: str | None = None,
     needs_dish: bool = False,
@@ -210,10 +214,10 @@ def generate_reply(
         )
 
     if not results:
-        return _format_fallback_reply(results, filters, matched_name, matched_satisfies_filters)
+        return _format_fallback_reply(results, filters, matched_name, matched_count, matched_satisfies_filters)
 
     if LLM_PROVIDER != "anthropic" or not client:
-        return _format_fallback_reply(results, filters, matched_name, matched_satisfies_filters)
+        return _format_fallback_reply(results, filters, matched_name, matched_count, matched_satisfies_filters)
 
     results_context = json.dumps(
         [{"name": r["name"], "ingredients": r["ingredients"]} for r in results],
@@ -245,4 +249,4 @@ def generate_reply(
         return response.content[0].text
     except Exception:
         logger.exception("Failed to generate reply with Anthropic; falling back to plain list.")
-        return _format_fallback_reply(results, filters, matched_name, matched_satisfies_filters)
+        return _format_fallback_reply(results, filters, matched_name, matched_count, matched_satisfies_filters)

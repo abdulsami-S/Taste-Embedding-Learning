@@ -6,11 +6,13 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import torch
 
 from src.utils import (
     DIETARY_FILTERS,
     PROCESSED_DIR,
     RESULTS_DIR,
+    blend_vectors,
     embed_blended,
     format_recipe_text,
     load_alpha,
@@ -20,6 +22,7 @@ from src.utils import (
 )
 
 CHUNK_SIZE = 20000
+MAX_LOOKUP_MATCHES = 20
 
 _DIET_COLUMN = {
     "vegetarian": "is_vegetarian",
@@ -156,12 +159,10 @@ def _fetch_sqlite_recipes(indices: list[int], scores: dict[int, float]) -> list[
     return [by_idx[int(i)] for i in indices if int(i) in by_idx]
 
 
-def _pick_best_name_match(query_lower: str, candidates: list[dict]) -> dict | None:
+def _rank_name_matches(query_lower: str, candidates: list[dict], limit: int) -> list[dict]:
     """Generic word-boundary name match: prefer exact match, then shorter name, then alpha."""
     pattern = re.compile(rf"\b{re.escape(query_lower)}\b", flags=re.IGNORECASE)
     filtered = [c for c in candidates if pattern.search(c["name"])]
-    if not filtered:
-        return None
     filtered.sort(
         key=lambda c: (
             0 if c["name"].strip().lower() == query_lower else 1,
@@ -169,35 +170,38 @@ def _pick_best_name_match(query_lower: str, candidates: list[dict]) -> dict | No
             c["name"].lower(),
         )
     )
-    return filtered[0]
+    return filtered[:limit]
 
 
-def lookup_recipe_by_name(
+def lookup_recipes_by_name(
     dish_name: str,
     required_terms: list[str] | None = None,
-) -> tuple[dict | None, bool]:
-    """Find the best matching recipe by name using one generic word-boundary method.
+    limit: int = MAX_LOOKUP_MATCHES,
+) -> tuple[list[dict], bool]:
+    """Find up to `limit` matching recipes by name using one generic word-boundary method.
 
-    Returns (recipe_dict_or_none, satisfies_required_terms).
+    Prefers the full-CSV lookup DB when available, then the search index DB, then the 10k DataFrame.
+    Returns (matches_list, satisfies_required_terms).
     """
     q = (dish_name or "").strip().lower()
     if not q:
-        return None, False
+        return [], False
 
     allowed = [t for t in (required_terms or []) if t in DIETARY_FILTERS]
+    db_target = _lookup_db_path or _db_path
 
-    def _search_once(filters: list[str]) -> dict | None:
-        if _db_path is not None:
+    def _search_once(filters: list[str]) -> list[dict]:
+        if db_target is not None:
             clauses = ["name_lower LIKE ?"]
             params: list = [f"%{q}%"]
             for t in filters:
                 clauses.append(f"{_DIET_COLUMN[t]} = 1")
             where = " AND ".join(clauses)
-            conn = _connect_db()
+            conn = _connect_db(db_target)
             try:
                 rows = conn.execute(
                     f"""
-                    SELECT row_idx, id, name, ingredients_json, search_terms_json
+                    SELECT id, name, ingredients_json, search_terms_json
                     FROM recipes
                     WHERE {where}
                     """,
@@ -207,18 +211,16 @@ def lookup_recipe_by_name(
                 conn.close()
             candidates = [
                 {
-                    "row_idx": int(r[0]),
-                    "id": int(r[1]) if r[1] is not None else None,
-                    "name": str(r[2]),
-                    "ingredients": json.loads(r[3]),
-                    "search_terms": json.loads(r[4]),
+                    "id": int(r[0]) if r[0] is not None else None,
+                    "name": str(r[1]),
+                    "ingredients": json.loads(r[2]),
+                    "search_terms": json.loads(r[3]),
                     "score": 1.0,
                 }
                 for r in rows
             ]
-            return _pick_best_name_match(q, candidates)
+            return _rank_name_matches(q, candidates, limit)
 
-        # Fallback 10k DataFrame
         req_set = set(filters)
         candidates = []
         for idx in range(len(df)):
@@ -227,25 +229,23 @@ def lookup_recipe_by_name(
             name = str(df.iloc[idx]["name"])
             if q in name.lower():
                 candidates.append({
-                    "row_idx": int(idx),
                     "id": int(df.iloc[idx]["id"]) if "id" in df.columns else None,
                     "name": name,
                     "ingredients": list(df.iloc[idx]["ingredients"]),
                     "search_terms": sorted(list(df.iloc[idx]["search_terms"])) if "search_terms" in df.columns else [],
                     "score": 1.0,
                 })
-        return _pick_best_name_match(q, candidates)
+        return _rank_name_matches(q, candidates, limit)
 
     if allowed:
-        match = _search_once(allowed)
-        if match is not None:
-            return match, True
-        # Fall back to unfiltered lookup so we still get the dish's ingredients
+        matches = _search_once(allowed)
+        if matches:
+            return matches, True
         fallback = _search_once([])
         return fallback, False
 
-    match = _search_once([])
-    return match, match is not None
+    matches = _search_once([])
+    return matches, bool(matches)
 
 
 def embed_text(text: str) -> np.ndarray:
@@ -256,6 +256,23 @@ def embed_text(text: str) -> np.ndarray:
 def embed_recipe(name: str, ingredients: list[str]) -> np.ndarray:
     text = format_recipe_text(name, ingredients, strip_labels=True)
     return embed_blended(base, proj, text, alpha)
+
+
+def embed_recipes_mean(recipes: list[dict]) -> np.ndarray:
+    """Embed up to len(recipes) recipes, average their blended vectors, and L2-normalize."""
+    texts = [
+        format_recipe_text(r["name"], r["ingredients"], strip_labels=True)
+        for r in recipes
+    ]
+    raw_vecs = base.encode(texts, normalize_embeddings=True).astype(np.float32)
+    with torch.no_grad():
+        learned_vecs = proj(torch.from_numpy(raw_vecs)).numpy().astype(np.float32)
+    blended = blend_vectors(raw_vecs, learned_vecs, alpha)
+    avg = blended.mean(axis=0)
+    norm = float(np.linalg.norm(avg))
+    if norm > 0.0:
+        avg = avg / norm
+    return avg
 
 
 def _top_k_sqlite(

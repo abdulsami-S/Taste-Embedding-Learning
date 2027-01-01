@@ -10,10 +10,12 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.chat import generate_reply, get_intent_and_query
 from server.retrieval import (
+    MAX_LOOKUP_MATCHES,
     embed_recipe,
+    embed_recipes_mean,
     get_recipe_count,
     load_all,
-    lookup_recipe_by_name,
+    lookup_recipes_by_name,
     top_k,
 )
 
@@ -111,7 +113,7 @@ def chat(req: ChatRequest):
         query_info = get_intent_and_query(messages)
         intent = query_info["intent"]
         filters = query_info.get("filters") or []
-        matched = None
+        matches: list[dict] = []
         matched_satisfies_filters = True
         not_found_name = None
 
@@ -123,26 +125,20 @@ def chat(req: ChatRequest):
                 vec = embed_recipe(name, ingredients)
                 results = top_k(vec, req.k, required_terms=filters)
             elif name:
-                matched, matched_satisfies_filters = lookup_recipe_by_name(name, required_terms=filters)
-                if matched is not None:
-                    query_info["matched_recipe"] = matched["name"]
-                    vec = embed_recipe(matched["name"], matched["ingredients"])
+                matches, matched_satisfies_filters = lookup_recipes_by_name(
+                    name, required_terms=filters, limit=MAX_LOOKUP_MATCHES
+                )
+                if matches:
+                    query_info["matched_recipe"] = matches[0]["name"]
+                    query_info["matched_count"] = len(matches)
+                    vec = embed_recipes_mean(matches)
                     if matched_satisfies_filters:
-                        matched_out = {k: v for k, v in matched.items() if k != "row_idx"}
-                        neighbors = top_k(
-                            vec,
-                            max(0, req.k - 1),
-                            required_terms=filters,
-                            exclude_row_idx=matched["row_idx"],
-                        ) if req.k > 1 else []
+                        matched_out = matches[0]
+                        neighbors = top_k(vec, max(0, req.k - 1), required_terms=filters) if req.k > 1 else []
+                        neighbors = [n for n in neighbors if n.get("id") != matched_out.get("id")][: max(0, req.k - 1)]
                         results = [matched_out] + neighbors
                     else:
-                        results = top_k(
-                            vec,
-                            req.k,
-                            required_terms=filters,
-                            exclude_row_idx=matched["row_idx"],
-                        )
+                        results = top_k(vec, req.k, required_terms=filters)
                 else:
                     query_info["not_found"] = True
                     not_found_name = name
@@ -156,7 +152,8 @@ def chat(req: ChatRequest):
             messages,
             results,
             filters=filters,
-            matched_name=matched["name"] if matched else None,
+            matched_name=matches[0]["name"] if matches else None,
+            matched_count=len(matches),
             matched_satisfies_filters=matched_satisfies_filters,
             not_found_name=not_found_name,
             needs_dish=bool(query_info.get("needs_dish")),

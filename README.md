@@ -188,7 +188,30 @@ Use `--sample 0` for the full 494,963-recipe dataset on faster hardware. Point t
 - **macOS / Linux:** `INDEX_DIR=/path/to/index uvicorn server.app:app --reload --port 8000`
 - **Windows (PowerShell):** `$env:INDEX_DIR="D:\TasteEmbeddingIndex"; uvicorn server.app:app --reload --port 8000`
 
-### 4. Configure `.env` (optional) and start the web app
+### 4. Build the full-dataset lookup database (optional, recommended)
+
+To match dish names against all **494,963** recipes without computing embeddings for every row, build a text-only SQLite database (~153 MB, ~1 min):
+
+```bash
+python src/build_full_lookup.py --out-db /path/to/full_lookup.db
+```
+
+Without `--out-db`, it writes to `data/processed/search_index/full_lookup.db`. Point the server at it using `LOOKUP_DB` (optionally alongside `INDEX_DIR`):
+
+- **macOS / Linux:**
+  ```bash
+  INDEX_DIR=/path/to/index LOOKUP_DB=/path/to/full_lookup.db uvicorn server.app:app --reload --port 8000
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  $env:INDEX_DIR="D:\TasteEmbeddingIndex"
+  $env:LOOKUP_DB="D:\TasteEmbeddingIndex\full_lookup.db"
+  uvicorn server.app:app --reload --port 8000
+  ```
+
+**If it isn't built:** `server/retrieval.py` checks `LOOKUP_DB`, then `<INDEX_DIR>/full_lookup.db`, then `data/processed/search_index/full_lookup.db`. If none exist, the app still runs and falls back to looking up dish names in `search_index.db` (if `INDEX_DIR` is set) or the 10k `data/processed/recipes_10k.pkl` dataset — rare dishes are less likely to match and will prompt for ingredients instead.
+
+### 5. Configure `.env` (optional) and start the web app
 
 Copy `.env.example` to `.env` (`cp` on macOS/Linux, `Copy-Item` on Windows) only if you want Anthropic Claude chat. Then run:
 
@@ -227,7 +250,7 @@ Taste-Embedding-Learning/
 ├── server/          # app.py, chat.py, retrieval.py
 ├── data/            # raw/recipes.csv and processed/ (git-ignored)
 ├── notebooks/       # data_exploration.ipynb
-├── src/             # utils.py, setup_data.py, build_search_index.py, projector.py, pipeline scripts, recommend.py
+├── src/             # utils.py, setup_data.py, build_search_index.py, build_full_lookup.py, projector.py, pipeline scripts, recommend.py
 ├── tests/           # test_search_chat.py
 └── results/         # model_config.json, CSVs, PNG figures, taste_projector.pt
 ```

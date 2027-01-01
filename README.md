@@ -129,6 +129,8 @@ A lightweight FastAPI backend (`server/`) + vanilla HTML/CSS/JS frontend (`clien
 
 ### Search limitations
 - Because the 100k index is a random sample (not the full 494,963 recipes), rare dishes may still be missing and prompt you for ingredients.
+- Short dish names such as `"dosa"` can give weak results because different variants get averaged together (e.g., sweet/cake variants alongside savory ones).
+- Free-text attribute requests like `"light"` or `"no baking"` aren't understood without an LLM; use a dish name or `"Dish: ingredient 1, ingredient 2"` format instead.
 - Name lookup is a single generic word-boundary match ranked by exactness and title length (no typo correction, synonyms, or popularity ranking), and duplicate recipe names exist in Food.com.
 - Embeddings in the larger index are stored as `float16` for memory efficiency, introducing negligible rounding differences vs. `float32`.
 - Dietary filters (`vegetarian`, `vegan`, `gluten-free`) rely solely on dataset `search_terms` tags and are **not allergy-safe**.

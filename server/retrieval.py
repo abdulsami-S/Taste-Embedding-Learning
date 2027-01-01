@@ -1,3 +1,4 @@
+import html
 import json
 import os
 import re
@@ -149,7 +150,7 @@ def _fetch_sqlite_recipes(indices: list[int], scores: dict[int, float]) -> list[
     by_idx = {
         int(r[0]): {
             "id": int(r[1]) if r[1] is not None else None,
-            "name": str(r[2]),
+            "name": html.unescape(str(r[2])),
             "ingredients": json.loads(r[3]),
             "search_terms": json.loads(r[4]),
             "score": round(float(scores[int(r[0])]), 3),
@@ -229,7 +230,7 @@ def lookup_recipes_by_name(
             candidates = [
                 {
                     "id": int(r[0]) if r[0] is not None else None,
-                    "name": str(r[1]),
+                    "name": html.unescape(str(r[1])),
                     "ingredients": json.loads(r[2]),
                     "search_terms": json.loads(r[3]),
                     "score": 1.0,
@@ -243,7 +244,7 @@ def lookup_recipes_by_name(
         for idx in range(len(df)):
             if req_set and not req_set.issubset(_term_sets[idx]):
                 continue
-            name = str(df.iloc[idx]["name"])
+            name = html.unescape(str(df.iloc[idx]["name"]))
             if q in name.lower():
                 candidates.append({
                     "id": int(df.iloc[idx]["id"]) if "id" in df.columns else None,
@@ -404,7 +405,7 @@ def top_k(
         row = df.iloc[int(i)]
         results.append({
             "id": int(row["id"]) if "id" in row else None,
-            "name": str(row["name"]),
+            "name": html.unescape(str(row["name"])),
             "ingredients": list(row["ingredients"]),
             "search_terms": sorted(list(row["search_terms"])) if "search_terms" in row else [],
             "score": round(float(scores[int(i)]), 3),

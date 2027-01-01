@@ -11,7 +11,6 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from server.chat import generate_reply, get_intent_and_query
 from server.retrieval import (
     embed_recipe,
-    embed_text,
     get_recipe_count,
     load_all,
     lookup_recipe_by_name,
@@ -114,6 +113,7 @@ def chat(req: ChatRequest):
         filters = query_info.get("filters") or []
         matched = None
         matched_satisfies_filters = True
+        not_found_name = None
 
         results = []
         if intent == "recommend":
@@ -144,11 +144,12 @@ def chat(req: ChatRequest):
                             exclude_row_idx=matched["row_idx"],
                         )
                 else:
-                    vec = embed_text(query_info["query_text"])
-                    results = top_k(vec, req.k, required_terms=filters)
+                    query_info["not_found"] = True
+                    not_found_name = name
             else:
-                vec = embed_text(query_info["query_text"])
-                results = top_k(vec, req.k, required_terms=filters)
+                query_info["not_found"] = True
+                not_found_name = None
+                query_info["needs_dish"] = True
 
         reply = generate_reply(
             intent,
@@ -157,6 +158,8 @@ def chat(req: ChatRequest):
             filters=filters,
             matched_name=matched["name"] if matched else None,
             matched_satisfies_filters=matched_satisfies_filters,
+            not_found_name=not_found_name,
+            needs_dish=bool(query_info.get("needs_dish")),
         )
 
         return {

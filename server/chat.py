@@ -189,9 +189,25 @@ def generate_reply(
     filters: list[str] | None = None,
     matched_name: str | None = None,
     matched_satisfies_filters: bool = True,
+    not_found_name: str | None = None,
+    needs_dish: bool = False,
 ) -> str:
     if intent == "other":
         return "I can only help you find recipes! Try telling me some ingredients you have or a dish you'd like to make."
+
+    if needs_dish and not results:
+        return (
+            "Please tell me a dish name or share some ingredients "
+            '(for example: "dosa" or "Dosa: rice, urad dal, salt") '
+            "so I can find similar recipes."
+        )
+
+    if not_found_name and not results:
+        return (
+            f'I couldn\'t find "{not_found_name}" in the recipe index. '
+            f'Please share its ingredients (for example: "{not_found_name}: ingredient 1, ingredient 2") '
+            "or use the Find Similar Recipe form below."
+        )
 
     if not results:
         return _format_fallback_reply(results, filters, matched_name, matched_satisfies_filters)

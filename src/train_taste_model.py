@@ -1,49 +1,52 @@
-from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import MultiLabelBinarizer
+
 try:
     from src.projector import Projector
+    from src.utils import (
+        PROCESSED_DIR,
+        RANDOM_SEED,
+        RESULTS_DIR,
+        ensure_dirs,
+        evaluate_retrieval,
+        fit_label_matrix,
+        get_splits,
+        main_category,
+    )
 except ImportError:
     from projector import Projector
+    from utils import (
+        PROCESSED_DIR,
+        RANDOM_SEED,
+        RESULTS_DIR,
+        ensure_dirs,
+        evaluate_retrieval,
+        fit_label_matrix,
+        get_splits,
+        main_category,
+    )
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
-RESULTS_DIR = PROJECT_ROOT / "results"
-RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-
-torch.manual_seed(42)
-np.random.seed(42)
+ensure_dirs()
+torch.manual_seed(RANDOM_SEED)
+np.random.seed(RANDOM_SEED)
 
 # ---------- Load data ----------
 df = pd.read_pickle(PROCESSED_DIR / "recipes_10k.pkl")
 X = np.load(PROCESSED_DIR / "embeddings_text_A.npy").astype(np.float32)
+cats = df["search_terms"].apply(main_category).to_numpy(dtype=object)
 
-PRIORITY = ["dessert", "breakfast", "salad", "soup", "casserole", "side", "lunch", "dinner"]
-def main_category(terms):
-    for p in PRIORITY:
-        if p in terms:
-            return p
-    return "other"
+# ---------- Train / validation / test split (70 / 15 / 15) ----------
+train_idx, val_idx, _test_idx = get_splits(len(df), seed=RANDOM_SEED)
+print(f"Split sizes: train={len(train_idx)}, val={len(val_idx)}, test={len(_test_idx)}")
 
-cats = df["search_terms"].apply(main_category).values
+# Fit multi-hot label vocabulary and >=50 frequency threshold on train ONLY
+Y, kept_labels = fit_label_matrix(df, train_idx, min_count=50)
+print("Number of label terms used (fit on train):", len(kept_labels))
 
-# Multi-hot label matrix; keep only search terms that appear at least 50 times
-mlb = MultiLabelBinarizer()
-Y = mlb.fit_transform(df["search_terms"])
-keep = Y.sum(axis=0) >= 50
-Y = Y[:, keep].astype(np.float32)
-print("Number of label terms used:", Y.shape[1])
-
-# ---------- Train / test split ----------
-idx = np.arange(len(df))
-train_idx, test_idx = train_test_split(idx, test_size=0.2, random_state=42)
-
-Xtr, Xte = torch.tensor(X[train_idx]), torch.tensor(X[test_idx])
+Xtr = torch.tensor(X[train_idx])
+Xval = torch.tensor(X[val_idx])
 Ytr = torch.tensor(Y[train_idx])
 
 model = Projector()
@@ -63,33 +66,15 @@ def soft_contrastive_loss(z, y, temp=0.1):
     log_prob = F.log_softmax(sim, dim=1)
     return -(target * log_prob).sum(1).mean()
 
-# ---------- Evaluation: test recipes retrieve neighbors from the training set ----------
-def evaluate(emb_train, emb_test, k=10):
-    sims = emb_test @ emb_train.T
-    top = np.argsort(-sims, axis=1)[:, :k]
-    match, jac = [], []
-    for row, nbrs in enumerate(top):
-        gi = test_idx[row]
-        nb = train_idx[nbrs]
-        match.append(np.mean(cats[nb] == cats[gi]))
-        a = Y[gi] > 0
-        js = []
-        for j in nb:
-            b = Y[j] > 0
-            u = (a | b).sum()
-            js.append((a & b).sum() / u if u else 0)
-        jac.append(np.mean(js))
-    return float(np.mean(match)), float(np.mean(jac))
+base_cat, base_jac = evaluate_retrieval(X, val_idx, train_idx, cats, Y, k=10)
+print(f"Baseline val (raw embeddings): category_match@10={base_cat.mean():.3f}  jaccard@10={base_jac.mean():.3f}")
 
-base = evaluate(X[train_idx], X[test_idx])
-print(f"Baseline (raw embeddings): category_match@10={base[0]:.3f}  jaccard@10={base[1]:.3f}")
-
-# ---------- Training ----------
+# ---------- Training (monitor val only; test is untouched) ----------
 EPOCHS, BATCH = 30, 256
 for epoch in range(1, EPOCHS + 1):
     model.train()
     perm = torch.randperm(len(Xtr))
-    total = 0
+    total = 0.0
     for i in range(0, len(perm), BATCH):
         b = perm[i:i + BATCH]
         if len(b) < 8:
@@ -103,10 +88,9 @@ for epoch in range(1, EPOCHS + 1):
     if epoch % 5 == 0:
         model.eval()
         with torch.no_grad():
-            ztr = model(Xtr).numpy()
-            zte = model(Xte).numpy()
-        m = evaluate(ztr, zte)
-        print(f"epoch {epoch:2d}  loss={total:.3f}  category_match@10={m[0]:.3f}  jaccard@10={m[1]:.3f}")
+            all_z = model(torch.tensor(X)).numpy()
+        v_cat, v_jac = evaluate_retrieval(all_z, val_idx, train_idx, cats, Y, k=10)
+        print(f"epoch {epoch:2d}  loss={total:.3f}  val_category_match@10={v_cat.mean():.3f}  val_jaccard@10={v_jac.mean():.3f}")
 
 # ---------- Save ----------
 model.eval()

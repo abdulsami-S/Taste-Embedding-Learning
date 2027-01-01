@@ -1,5 +1,5 @@
 model,category_match@10,jaccard@10
-raw (pretrained),0.599,0.359
-learned,0.676,0.419
-blend (raw weight 0.5),0.679,0.416
+raw (pretrained),0.517,0.337
+learned,0.602,0.407
+blend (raw weight 0.25),0.608,0.412
 random (chance),0.181,

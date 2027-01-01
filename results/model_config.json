@@ -1,0 +1,16 @@
+{
+  "alpha": 0.25,
+  "split": {
+    "train": 7000,
+    "val": 1500,
+    "test": 1500,
+    "seed": 42
+  },
+  "num_train_labels": 47,
+  "selection_criterion": "val_category_match@10 (tie-break: val_jaccard@10)",
+  "strip_category_words": true,
+  "val_metrics": {
+    "val_category_match@10": 0.5904,
+    "val_jaccard@10": 0.400044
+  }
+}

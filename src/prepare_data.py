@@ -1,15 +1,17 @@
 import ast
-from pathlib import Path
+
 import pandas as pd
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
-PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    from src.utils import DATA_RAW_PATH, PROCESSED_DIR, RANDOM_SEED, ensure_dirs, format_recipe_text, strip_label_words
+except ImportError:
+    from utils import DATA_RAW_PATH, PROCESSED_DIR, RANDOM_SEED, ensure_dirs, format_recipe_text, strip_label_words
 
-df = pd.read_csv(PROJECT_ROOT / "data" / "raw" / "recipes.csv")
+ensure_dirs()
+df = pd.read_csv(DATA_RAW_PATH)
 
 # 1. Sample for speed
-df = df.sample(n=10000, random_state=42).reset_index(drop=True)
+df = df.sample(n=10000, random_state=RANDOM_SEED).reset_index(drop=True)
 
 # 2. Convert list/set-looking strings into real Python objects
 def parse(x):
@@ -32,21 +34,25 @@ df["tags"] = df["tags"].apply(lambda t: [x for x in t if x not in noise_tags])
 # 4. Fill missing descriptions
 df["description"] = df["description"].fillna("")
 
-# 5. Build the text for embedding
-# Version A: name + ingredients only (no labels, so we can evaluate fairly)
+# 5. Strip the 8 main category words (and plurals) from names before embedding
+#    Original `name` is preserved unchanged for UI/CLI display.
+stripped_names = df["name"].apply(strip_label_words)
+changed = (stripped_names != df["name"].astype(str).str.strip()).sum()
+print(f"Stripped category words from {changed} / {len(df)} recipe names for embedding text.")
+
+# Version A: cleaned name + ingredients only
 df["text_A"] = df.apply(
-    lambda r: f"{r['name']}. Ingredients: {', '.join(r['ingredients'])}.", axis=1
+    lambda r: format_recipe_text(r["name"], r["ingredients"], strip_labels=True), axis=1
 )
 
-# Version B: adds tags (taste/cuisine/diet hints)
+# Version B: adds filtered tags
 df["text_B"] = df.apply(
-    lambda r: f"{r['name']}. Ingredients: {', '.join(r['ingredients'])}. "
-              f"Tags: {', '.join(r['tags'][:15])}.", axis=1
+    lambda r: format_recipe_text(r["name"], r["ingredients"], tags=r["tags"], strip_labels=True), axis=1
 )
 
 # 6. Save for the next step
-df[["id", "name", "ingredients", "tags", "search_terms", "text_A", "text_B"]] \
-    .to_pickle(PROCESSED_DIR / "recipes_10k.pkl")
+out_path = PROCESSED_DIR / "recipes_10k.pkl"
+df[["id", "name", "ingredients", "tags", "search_terms", "text_A", "text_B"]].to_pickle(out_path)
 
 print(df.shape)
 print(df["text_A"].iloc[0])

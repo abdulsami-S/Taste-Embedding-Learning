@@ -1,22 +1,13 @@
-from pathlib import Path
 import numpy as np
 import pandas as pd
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
-RESULTS_DIR = PROJECT_ROOT / "results"
-RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    from src.utils import PROCESSED_DIR, RESULTS_DIR, ensure_dirs, main_category
+except ImportError:
+    from utils import PROCESSED_DIR, RESULTS_DIR, ensure_dirs, main_category
 
+ensure_dirs()
 df = pd.read_pickle(PROCESSED_DIR / "recipes_10k.pkl")
-
-PRIORITY = ["dessert", "breakfast", "salad", "soup", "casserole", "side", "lunch", "dinner"]
-
-def main_category(terms):
-    for p in PRIORITY:
-        if p in terms:
-            return p
-    return "other"
-
 df["category"] = df["search_terms"].apply(main_category)
 labels = df["category"].values
 term_sets = df["search_terms"].apply(set).tolist()
@@ -51,10 +42,12 @@ rows = []
 for version in ["text_A", "text_B"]:
     vectors = np.load(PROCESSED_DIR / f"embeddings_{version}.npy")
     same_cat, jaccard = evaluate(vectors, k=10)
-    rows.append({"version": version,
-                 "category_match@10": same_cat.mean(),
-                 "label_overlap@10 (Jaccard)": jaccard.mean()})
-    print(f"\n{version}: per-category match@10")
+    rows.append({
+        "version": version,
+        "category_match@10": same_cat.mean(),
+        "label_overlap@10 (Jaccard, all search_terms)": jaccard.mean(),
+    })
+    print(f"\n{version}: per-category match@10 (leave-one-out, all 10k)")
     print(pd.Series(same_cat).groupby(labels).mean().round(3).sort_values(ascending=False))
 
 results = pd.DataFrame(rows)

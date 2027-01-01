@@ -1,40 +1,53 @@
 import sys
-from pathlib import Path
+
 import numpy as np
 import pandas as pd
-import torch
-from sentence_transformers import SentenceTransformer
+
 try:
-    from src.projector import Projector
+    from src.utils import (
+        PROCESSED_DIR,
+        embed_blended,
+        format_recipe_text,
+        load_alpha,
+        load_base_model,
+        load_projector,
+    )
 except ImportError:
-    from projector import Projector
+    from utils import (
+        PROCESSED_DIR,
+        embed_blended,
+        format_recipe_text,
+        load_alpha,
+        load_base_model,
+        load_projector,
+    )
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-ALPHA = 0.5
-df = pd.read_pickle(PROJECT_ROOT / "data" / "processed" / "recipes_10k.pkl")
-final = np.load(PROJECT_ROOT / "data" / "processed" / "embeddings_final.npy")
 
-base = SentenceTransformer("all-MiniLM-L6-v2")
-proj = Projector()
-proj.load_state_dict(
-    torch.load(PROJECT_ROOT / "results" / "taste_projector.pt", map_location="cpu")
-)
-proj.eval()
-
-def embed(name, ingredients):
-    text = f"{name}. Ingredients: {', '.join(ingredients)}."
-    v = base.encode(text, normalize_embeddings=True)
-    with torch.no_grad():
-        z = proj(torch.tensor(v, dtype=torch.float32).unsqueeze(0)).numpy()[0]
-    return np.hstack([np.sqrt(ALPHA) * v, np.sqrt(1 - ALPHA) * z])
-
-if __name__ == "__main__":
+def main() -> None:
     if len(sys.argv) < 3:
         print('Usage: python src/recommend.py "Recipe name" "ingredient 1, ingredient 2, ..."')
         sys.exit(1)
+
+    recipes_path = PROCESSED_DIR / "recipes_10k.pkl"
+    embeddings_path = PROCESSED_DIR / "embeddings_final.npy"
+    if not recipes_path.is_file() or not embeddings_path.is_file():
+        print("Processed data not found. Run: python src/setup_data.py")
+        sys.exit(1)
+
+    alpha = load_alpha(default=0.5)
+    df = pd.read_pickle(recipes_path)
+    final = np.load(embeddings_path)
+    base = load_base_model()
+    proj = load_projector()
+
     name = sys.argv[1]
-    ingredients = [x.strip() for x in sys.argv[2].split(",")]
-    q = embed(name, ingredients)
+    ingredients = [x.strip() for x in sys.argv[2].split(",") if x.strip()]
+    text = format_recipe_text(name, ingredients, strip_labels=True)
+    q = embed_blended(base, proj, text, alpha)
     scores = final @ q
     for i in np.argsort(-scores)[:5]:
         print(f"{scores[i]:.3f}  {df['name'].iloc[i]}")
+
+
+if __name__ == "__main__":
+    main()

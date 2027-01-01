@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -61,7 +62,6 @@ def load_all() -> None:
     base = load_base_model()
     proj = load_projector(weights_path)
 
-    # Prefer the larger SQLite + memmap search index if available
     idx_dir = _resolve_index_dir()
     db_candidate = idx_dir / "search_index.db"
     emb_candidate = idx_dir / "search_embeddings.npy"
@@ -79,7 +79,6 @@ def load_all() -> None:
         _term_sets = None
         return
 
-    # Fallback to 10k processed files
     recipes_path = PROCESSED_DIR / "recipes_10k.pkl"
     embeddings_path = PROCESSED_DIR / "embeddings_final.npy"
     missing = [p for p in (recipes_path, embeddings_path) if not p.is_file()]
@@ -99,8 +98,7 @@ def load_all() -> None:
 
 
 def _connect_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(f"file:{_db_path}?mode=ro", uri=True)
-    return conn
+    return sqlite3.connect(f"file:{_db_path}?mode=ro", uri=True)
 
 
 def _fetch_sqlite_recipes(indices: list[int], scores: dict[int, float]) -> list[dict]:
@@ -133,6 +131,98 @@ def _fetch_sqlite_recipes(indices: list[int], scores: dict[int, float]) -> list[
     return [by_idx[int(i)] for i in indices if int(i) in by_idx]
 
 
+def _pick_best_name_match(query_lower: str, candidates: list[dict]) -> dict | None:
+    """Generic word-boundary name match: prefer exact match, then shorter name, then alpha."""
+    pattern = re.compile(rf"\b{re.escape(query_lower)}\b", flags=re.IGNORECASE)
+    filtered = [c for c in candidates if pattern.search(c["name"])]
+    if not filtered:
+        return None
+    filtered.sort(
+        key=lambda c: (
+            0 if c["name"].strip().lower() == query_lower else 1,
+            len(c["name"]),
+            c["name"].lower(),
+        )
+    )
+    return filtered[0]
+
+
+def lookup_recipe_by_name(
+    dish_name: str,
+    required_terms: list[str] | None = None,
+) -> tuple[dict | None, bool]:
+    """Find the best matching recipe by name using one generic word-boundary method.
+
+    Returns (recipe_dict_or_none, satisfies_required_terms).
+    """
+    q = (dish_name or "").strip().lower()
+    if not q:
+        return None, False
+
+    allowed = [t for t in (required_terms or []) if t in DIETARY_FILTERS]
+
+    def _search_once(filters: list[str]) -> dict | None:
+        if _db_path is not None:
+            clauses = ["name_lower LIKE ?"]
+            params: list = [f"%{q}%"]
+            for t in filters:
+                clauses.append(f"{_DIET_COLUMN[t]} = 1")
+            where = " AND ".join(clauses)
+            conn = _connect_db()
+            try:
+                rows = conn.execute(
+                    f"""
+                    SELECT row_idx, id, name, ingredients_json, search_terms_json
+                    FROM recipes
+                    WHERE {where}
+                    """,
+                    params,
+                ).fetchall()
+            finally:
+                conn.close()
+            candidates = [
+                {
+                    "row_idx": int(r[0]),
+                    "id": int(r[1]) if r[1] is not None else None,
+                    "name": str(r[2]),
+                    "ingredients": json.loads(r[3]),
+                    "search_terms": json.loads(r[4]),
+                    "score": 1.0,
+                }
+                for r in rows
+            ]
+            return _pick_best_name_match(q, candidates)
+
+        # Fallback 10k DataFrame
+        req_set = set(filters)
+        candidates = []
+        for idx in range(len(df)):
+            if req_set and not req_set.issubset(_term_sets[idx]):
+                continue
+            name = str(df.iloc[idx]["name"])
+            if q in name.lower():
+                candidates.append({
+                    "row_idx": int(idx),
+                    "id": int(df.iloc[idx]["id"]) if "id" in df.columns else None,
+                    "name": name,
+                    "ingredients": list(df.iloc[idx]["ingredients"]),
+                    "search_terms": sorted(list(df.iloc[idx]["search_terms"])) if "search_terms" in df.columns else [],
+                    "score": 1.0,
+                })
+        return _pick_best_name_match(q, candidates)
+
+    if allowed:
+        match = _search_once(allowed)
+        if match is not None:
+            return match, True
+        # Fall back to unfiltered lookup so we still get the dish's ingredients
+        fallback = _search_once([])
+        return fallback, False
+
+    match = _search_once([])
+    return match, match is not None
+
+
 def embed_text(text: str) -> np.ndarray:
     cleaned = strip_label_words(text) or text.strip()
     return embed_blended(base, proj, cleaned, alpha)
@@ -143,7 +233,12 @@ def embed_recipe(name: str, ingredients: list[str]) -> np.ndarray:
     return embed_blended(base, proj, text, alpha)
 
 
-def _top_k_sqlite(query_vec: np.ndarray, k: int, allowed_filters: list[str]) -> list[dict]:
+def _top_k_sqlite(
+    query_vec: np.ndarray,
+    k: int,
+    allowed_filters: list[str],
+    exclude_row_idx: int | None = None,
+) -> list[dict]:
     q = np.asarray(query_vec, dtype=np.float32)
 
     if allowed_filters:
@@ -151,7 +246,11 @@ def _top_k_sqlite(query_vec: np.ndarray, k: int, allowed_filters: list[str]) -> 
         conn = _connect_db()
         try:
             cand = np.array(
-                [r[0] for r in conn.execute(f"SELECT row_idx FROM recipes WHERE {where}").fetchall()],
+                [
+                    r[0]
+                    for r in conn.execute(f"SELECT row_idx FROM recipes WHERE {where}").fetchall()
+                    if r[0] != exclude_row_idx
+                ],
                 dtype=np.int64,
             )
         finally:
@@ -169,14 +268,16 @@ def _top_k_sqlite(query_vec: np.ndarray, k: int, allowed_filters: list[str]) -> 
         score_map = {int(cand[i]): float(all_scores[i]) for i in top_local}
         return _fetch_sqlite_recipes(top_indices, score_map)
 
-    # Unfiltered chunked scan over memmap
     best_indices = np.empty(0, dtype=np.int64)
     best_scores = np.empty(0, dtype=np.float32)
+    fetch_k = k + (1 if exclude_row_idx is not None else 0)
     for start in range(0, _index_count, CHUNK_SIZE):
         end = min(start + CHUNK_SIZE, _index_count)
         vecs = np.asarray(_emb_mmap[start:end], dtype=np.float32)
         chunk_scores = vecs @ q
-        take = min(k, len(chunk_scores))
+        if exclude_row_idx is not None and start <= exclude_row_idx < end:
+            chunk_scores[exclude_row_idx - start] = -np.inf
+        take = min(fetch_k, len(chunk_scores))
         part = np.argpartition(-chunk_scores, take - 1)[:take]
         cand_idx = part + start
         cand_sc = chunk_scores[part]
@@ -195,17 +296,22 @@ def top_k(
     query_vec: np.ndarray,
     k: int,
     required_terms: list[str] | None = None,
+    exclude_row_idx: int | None = None,
 ) -> list[dict]:
     k = max(1, min(k, 10))
     allowed = [t for t in (required_terms or []) if t in DIETARY_FILTERS]
 
     if _db_path is not None and _emb_mmap is not None:
-        return _top_k_sqlite(query_vec, k, allowed)
+        return _top_k_sqlite(query_vec, k, allowed, exclude_row_idx=exclude_row_idx)
 
-    scores = final @ query_vec
+    scores = (final @ query_vec).copy()
+    if exclude_row_idx is not None and 0 <= exclude_row_idx < len(scores):
+        scores[exclude_row_idx] = -np.inf
     if allowed:
         req_set = set(allowed)
-        candidate_indices = [i for i, ts in enumerate(_term_sets) if req_set.issubset(ts)]
+        candidate_indices = [
+            i for i, ts in enumerate(_term_sets) if i != exclude_row_idx and req_set.issubset(ts)
+        ]
         if not candidate_indices:
             return []
         cand_arr = np.array(candidate_indices, dtype=np.int64)

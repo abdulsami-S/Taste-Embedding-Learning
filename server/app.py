@@ -9,7 +9,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.chat import generate_reply, get_intent_and_query
-from server.retrieval import embed_recipe, embed_text, get_recipe_count, load_all, top_k
+from server.retrieval import (
+    embed_recipe,
+    embed_text,
+    get_recipe_count,
+    load_all,
+    lookup_recipe_by_name,
+    top_k,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -105,18 +112,52 @@ def chat(req: ChatRequest):
         query_info = get_intent_and_query(messages)
         intent = query_info["intent"]
         filters = query_info.get("filters") or []
+        matched = None
+        matched_satisfies_filters = True
 
         results = []
         if intent == "recommend":
             name = query_info.get("name")
-            ingredients = query_info.get("ingredients")
+            ingredients = query_info.get("ingredients") or []
             if name and ingredients:
                 vec = embed_recipe(name, ingredients)
+                results = top_k(vec, req.k, required_terms=filters)
+            elif name:
+                matched, matched_satisfies_filters = lookup_recipe_by_name(name, required_terms=filters)
+                if matched is not None:
+                    query_info["matched_recipe"] = matched["name"]
+                    vec = embed_recipe(matched["name"], matched["ingredients"])
+                    if matched_satisfies_filters:
+                        matched_out = {k: v for k, v in matched.items() if k != "row_idx"}
+                        neighbors = top_k(
+                            vec,
+                            max(0, req.k - 1),
+                            required_terms=filters,
+                            exclude_row_idx=matched["row_idx"],
+                        ) if req.k > 1 else []
+                        results = [matched_out] + neighbors
+                    else:
+                        results = top_k(
+                            vec,
+                            req.k,
+                            required_terms=filters,
+                            exclude_row_idx=matched["row_idx"],
+                        )
+                else:
+                    vec = embed_text(query_info["query_text"])
+                    results = top_k(vec, req.k, required_terms=filters)
             else:
                 vec = embed_text(query_info["query_text"])
-            results = top_k(vec, req.k, required_terms=filters)
+                results = top_k(vec, req.k, required_terms=filters)
 
-        reply = generate_reply(intent, messages, results, filters=filters)
+        reply = generate_reply(
+            intent,
+            messages,
+            results,
+            filters=filters,
+            matched_name=matched["name"] if matched else None,
+            matched_satisfies_filters=matched_satisfies_filters,
+        )
 
         return {
             "reply": reply,

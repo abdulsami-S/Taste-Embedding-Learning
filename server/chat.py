@@ -31,10 +31,59 @@ _DIETARY_PATTERNS = [
     ("gluten-free", re.compile(r"\bgluten[-\s]+free\b", flags=re.IGNORECASE)),
 ]
 
+# Generic conversational framing words only (never dish-specific words)
+_LEAD_FILLER_RE = re.compile(
+    r"^(?:"
+    r"can you |could you |please |i want |i'd like |i would like |"
+    r"find(?: me)? |show(?: me)? |give(?: me)? |suggest(?: me)? |recommend(?: me)? |"
+    r"search(?: for)? |looking for |recipes? similar to |something similar to |"
+    r"dishes? similar to |similar to |recipes? like |dishes? like |something like |"
+    r"like |a |an |the "
+    r")+",
+    flags=re.IGNORECASE,
+)
+_TRAIL_FILLER_RE = re.compile(
+    r"(?:\s+(?:please|recipes?|dishes?|meal|meals|food|options?|but|and|or))+\s*$",
+    flags=re.IGNORECASE,
+)
+_STOP_CONNECTOR_RE = re.compile(r"\b(?:but|with|without|that is|that's|please)\b", flags=re.IGNORECASE)
+_EXPLICIT_ING_RE = re.compile(r"^\s*([^:.\n]+?)\s*(?::|\.\s*ingredients\s*:)\s*(.+)$", flags=re.IGNORECASE)
+
 
 def extract_dietary_filters(text: str) -> list[str]:
     """Detect supported dietary filters (vegetarian, vegan, gluten-free) in text."""
     return [term for term, pattern in _DIETARY_PATTERNS if pattern.search(text or "")]
+
+
+def extract_dish_and_ingredients(text: str) -> tuple[str | None, list[str], list[str]]:
+    """Generically extract (dish_name, ingredients, dietary_filters) without an LLM."""
+    raw = (text or "").strip()
+    filters = extract_dietary_filters(raw)
+
+    # Explicit "Dish: ing1, ing2" or "Dish. Ingredients: ing1, ing2" format
+    explicit = _EXPLICIT_ING_RE.match(raw)
+    if explicit:
+        name_part = explicit.group(1).strip()
+        ing_part = explicit.group(2).strip().rstrip(".")
+        for _, pat in _DIETARY_PATTERNS:
+            name_part = pat.sub(" ", name_part)
+        name_part = re.sub(r"\s{2,}", " ", name_part).strip(" -–—,.;:!?")
+        ingredients = [x.strip() for x in ing_part.split(",") if x.strip()]
+        return (name_part or None), ingredients, filters
+
+    # Remove dietary terms and generic conversational framing
+    cleaned = raw
+    for _, pat in _DIETARY_PATTERNS:
+        cleaned = pat.sub(" ", cleaned)
+    cleaned = _STOP_CONNECTOR_RE.sub(" ", cleaned)
+    cleaned = cleaned.strip(" -–—,.;:!?")
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    for _ in range(3):
+        cleaned = _LEAD_FILLER_RE.sub("", cleaned).strip(" -–—,.;:!?")
+        cleaned = _TRAIL_FILLER_RE.sub("", cleaned).strip(" -–—,.;:!?")
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+
+    return (cleaned or None), [], filters
 
 
 def _strip_code_fences(text: str) -> str:
@@ -50,13 +99,13 @@ def get_intent_and_query(messages: list[dict]) -> dict:
             last_msg = msg["content"]
             break
 
-    filters = extract_dietary_filters(last_msg)
+    dish_name, parsed_ingredients, filters = extract_dish_and_ingredients(last_msg)
 
     if LLM_PROVIDER != "anthropic" or not client:
         return {
             "intent": "recommend",
-            "name": None,
-            "ingredients": [],
+            "name": dish_name,
+            "ingredients": parsed_ingredients,
             "filters": filters,
             "query_text": last_msg,
         }
@@ -91,29 +140,41 @@ Chat history:
         query_text = parsed.get("query_text") or last_msg
         return {
             "intent": intent,
-            "name": parsed.get("name") or None,
-            "ingredients": [str(x).strip() for x in ingredients if str(x).strip()],
+            "name": parsed.get("name") or dish_name,
+            "ingredients": [str(x).strip() for x in ingredients if str(x).strip()] or parsed_ingredients,
             "filters": filters,
             "query_text": query_text,
         }
     except Exception:
-        logger.exception("Failed to parse intent/query from Anthropic response; falling back to raw query.")
+        logger.exception("Failed to parse intent/query from Anthropic response; falling back to rule parser.")
         return {
             "intent": "recommend",
-            "name": None,
-            "ingredients": [],
+            "name": dish_name,
+            "ingredients": parsed_ingredients,
             "filters": filters,
             "query_text": last_msg,
         }
 
 
-def _format_fallback_reply(results: list[dict], filters: list[str] | None = None) -> str:
+def _format_fallback_reply(
+    results: list[dict],
+    filters: list[str] | None = None,
+    matched_name: str | None = None,
+    matched_satisfies_filters: bool = True,
+) -> str:
     if not results:
         if filters:
             return f"No recipes matched your filter(s): {', '.join(filters)}."
         return "No matching recipes found."
 
-    header = "Here are some recommendations"
+    if matched_name:
+        if matched_satisfies_filters:
+            header = f'Matched "{matched_name}" and used its ingredients to find similar recipes'
+        else:
+            header = f'Using ingredients from "{matched_name}" to find similar recipes'
+    else:
+        header = "Here are some recommendations"
+
     if filters:
         header += f" (filtered by: {', '.join(filters)})"
     header += ":\n"
@@ -126,15 +187,17 @@ def generate_reply(
     messages: list[dict],
     results: list[dict],
     filters: list[str] | None = None,
+    matched_name: str | None = None,
+    matched_satisfies_filters: bool = True,
 ) -> str:
     if intent == "other":
         return "I can only help you find recipes! Try telling me some ingredients you have or a dish you'd like to make."
 
     if not results:
-        return _format_fallback_reply(results, filters)
+        return _format_fallback_reply(results, filters, matched_name, matched_satisfies_filters)
 
     if LLM_PROVIDER != "anthropic" or not client:
-        return _format_fallback_reply(results, filters)
+        return _format_fallback_reply(results, filters, matched_name, matched_satisfies_filters)
 
     results_context = json.dumps(
         [{"name": r["name"], "ingredients": r["ingredients"]} for r in results],
@@ -152,7 +215,6 @@ def generate_reply(
         "Retrieved recipes:\n" + results_context
     )
 
-    # Ensure conversation passed to Anthropic starts with a user message
     llm_messages = list(messages)
     while llm_messages and llm_messages[0]["role"] != "user":
         llm_messages.pop(0)
@@ -167,4 +229,4 @@ def generate_reply(
         return response.content[0].text
     except Exception:
         logger.exception("Failed to generate reply with Anthropic; falling back to plain list.")
-        return _format_fallback_reply(results, filters)
+        return _format_fallback_reply(results, filters, matched_name, matched_satisfies_filters)

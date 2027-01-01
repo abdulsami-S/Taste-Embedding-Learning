@@ -33,6 +33,7 @@ proj = None
 
 # Large SQLite + memmap index state
 _db_path: Path | None = None
+_lookup_db_path: Path | None = None
 _emb_mmap: np.ndarray | None = None
 _index_count: int = 0
 
@@ -49,8 +50,20 @@ def _resolve_index_dir() -> Path:
     return PROCESSED_DIR / "search_index"
 
 
+def _resolve_lookup_db(idx_dir: Path) -> Path | None:
+    env_db = os.getenv("LOOKUP_DB", "").strip()
+    if env_db:
+        cand = Path(env_db)
+        if cand.is_file():
+            return cand
+    for cand in (idx_dir / "full_lookup.db", PROCESSED_DIR / "search_index" / "full_lookup.db"):
+        if cand.is_file():
+            return cand
+    return None
+
+
 def load_all() -> None:
-    global alpha, base, proj, _db_path, _emb_mmap, _index_count, df, final, _term_sets
+    global alpha, base, proj, _db_path, _lookup_db_path, _emb_mmap, _index_count, df, final, _term_sets
 
     weights_path = RESULTS_DIR / "taste_projector.pt"
     if not weights_path.is_file():
@@ -63,6 +76,7 @@ def load_all() -> None:
     proj = load_projector(weights_path)
 
     idx_dir = _resolve_index_dir()
+    _lookup_db_path = _resolve_lookup_db(idx_dir)
     db_candidate = idx_dir / "search_index.db"
     emb_candidate = idx_dir / "search_embeddings.npy"
     if db_candidate.is_file() and emb_candidate.is_file():
@@ -97,8 +111,19 @@ def load_all() -> None:
     _index_count = len(df)
 
 
-def _connect_db() -> sqlite3.Connection:
-    return sqlite3.connect(f"file:{_db_path}?mode=ro", uri=True)
+def _connect_db(path: Path | None = None) -> sqlite3.Connection:
+    target = path or _db_path
+    return sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+
+
+def get_lookup_count() -> int:
+    if _lookup_db_path is not None:
+        conn = _connect_db(_lookup_db_path)
+        try:
+            return int(conn.execute("SELECT COUNT(*) FROM recipes").fetchone()[0])
+        finally:
+            conn.close()
+    return _index_count
 
 
 def _fetch_sqlite_recipes(indices: list[int], scores: dict[int, float]) -> list[dict]:

@@ -159,30 +159,34 @@ Chat history:
 def _format_fallback_reply(
     results: list[dict],
     filters: list[str] | None = None,
-    matched_name: str | None = None,
-    matched_count: int = 0,
+    matched_recipes: list[dict] | None = None,
     matched_satisfies_filters: bool = True,
 ) -> str:
+    sections = []
+    if matched_recipes:
+        names = [m["name"] for m in matched_recipes]
+        preview = ", ".join(names[:5])
+        if len(names) > 5:
+            preview += f", ... (+{len(names) - 5} more)"
+        if matched_satisfies_filters:
+            sections.append(f"Matched recipes used ({len(names)}): {preview}")
+        else:
+            sections.append(f"Reference recipes used ({len(names)}, unfiltered): {preview}")
+
     if not results:
         if filters:
-            return f"No recipes matched your filter(s): {', '.join(filters)}."
-        return "No matching recipes found."
-
-    if matched_name:
-        if matched_count > 1:
-            header = f'Matched {matched_count} recipes (top: "{matched_name}") and averaged their embeddings to find similar recipes'
-        elif matched_satisfies_filters:
-            header = f'Matched "{matched_name}" and used its ingredients to find similar recipes'
+            sections.append(f"No recommendations matched your filter(s): {', '.join(filters)}.")
         else:
-            header = f'Using ingredients from "{matched_name}" to find similar recipes'
-    else:
-        header = "Here are some recommendations"
+            sections.append("No matching recommendations found.")
+        return "\n\n".join(sections)
 
+    header = f"Recommendations ({len(results)})"
     if filters:
         header += f" (filtered by: {', '.join(filters)})"
     header += ":\n"
     lines = [f"- {r['name']} (similarity: {r['score']:.3f})" for r in results]
-    return header + "\n".join(lines)
+    sections.append(header + "\n".join(lines))
+    return "\n\n".join(sections)
 
 
 def generate_reply(
@@ -190,8 +194,7 @@ def generate_reply(
     messages: list[dict],
     results: list[dict],
     filters: list[str] | None = None,
-    matched_name: str | None = None,
-    matched_count: int = 0,
+    matched_recipes: list[dict] | None = None,
     matched_satisfies_filters: bool = True,
     not_found_name: str | None = None,
     needs_dish: bool = False,
@@ -225,10 +228,10 @@ def generate_reply(
         )
 
     if not results:
-        return _format_fallback_reply(results, filters, matched_name, matched_count, matched_satisfies_filters)
+        return _format_fallback_reply(results, filters, matched_recipes, matched_satisfies_filters)
 
     if LLM_PROVIDER != "anthropic" or not client:
-        return _format_fallback_reply(results, filters, matched_name, matched_count, matched_satisfies_filters)
+        return _format_fallback_reply(results, filters, matched_recipes, matched_satisfies_filters)
 
     results_context = json.dumps(
         [{"name": r["name"], "ingredients": r["ingredients"]} for r in results],
@@ -260,4 +263,4 @@ def generate_reply(
         return response.content[0].text
     except Exception:
         logger.exception("Failed to generate reply with Anthropic; falling back to plain list.")
-        return _format_fallback_reply(results, filters, matched_name, matched_count, matched_satisfies_filters)
+        return _format_fallback_reply(results, filters, matched_recipes, matched_satisfies_filters)

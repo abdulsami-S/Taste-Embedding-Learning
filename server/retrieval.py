@@ -159,6 +159,23 @@ def _fetch_sqlite_recipes(indices: list[int], scores: dict[int, float]) -> list[
     return [by_idx[int(i)] for i in indices if int(i) in by_idx]
 
 
+def canonical_name(name: str) -> str:
+    """One generic near-duplicate rule: lowercase, strip punctuation/possessives, singularize tokens."""
+    s = str(name or "").lower()
+    s = re.sub(r"['’]s\b", "", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s)
+    tokens = []
+    for tok in s.split():
+        if len(tok) > 4 and tok.endswith("ies"):
+            tok = tok[:-3] + "y"
+        elif len(tok) > 4 and tok.endswith(("shes", "ches", "xes", "ses", "zes")):
+            tok = tok[:-2]
+        elif len(tok) > 3 and tok.endswith("s") and not tok.endswith(("ss", "us", "is")):
+            tok = tok[:-1]
+        tokens.append(tok)
+    return " ".join(tokens)
+
+
 def _rank_name_matches(query_lower: str, candidates: list[dict], limit: int) -> list[dict]:
     """Generic word-boundary name match: prefer exact match, then shorter name, then alpha."""
     pattern = re.compile(rf"(?<!\w){re.escape(query_lower)}(?!\w)", flags=re.IGNORECASE)
@@ -275,11 +292,32 @@ def embed_recipes_mean(recipes: list[dict]) -> np.ndarray:
     return avg
 
 
+def _select_distinct(
+    candidates: list[dict],
+    k: int,
+    exclude_ids: set[int],
+    exclude_names: set[str],
+) -> list[dict]:
+    selected = []
+    seen_canon = set(exclude_names)
+    for item in candidates:
+        if item.get("id") is not None and item["id"] in exclude_ids:
+            continue
+        cn = canonical_name(item["name"])
+        if cn and cn in seen_canon:
+            continue
+        if cn:
+            seen_canon.add(cn)
+        selected.append(item)
+        if len(selected) >= k:
+            break
+    return selected
+
+
 def _top_k_sqlite(
     query_vec: np.ndarray,
-    k: int,
+    pool_k: int,
     allowed_filters: list[str],
-    exclude_row_idx: int | None = None,
 ) -> list[dict]:
     q = np.asarray(query_vec, dtype=np.float32)
 
@@ -288,11 +326,7 @@ def _top_k_sqlite(
         conn = _connect_db()
         try:
             cand = np.array(
-                [
-                    r[0]
-                    for r in conn.execute(f"SELECT row_idx FROM recipes WHERE {where}").fetchall()
-                    if r[0] != exclude_row_idx
-                ],
+                [r[0] for r in conn.execute(f"SELECT row_idx FROM recipes WHERE {where}").fetchall()],
                 dtype=np.int64,
             )
         finally:
@@ -305,28 +339,27 @@ def _top_k_sqlite(
             end = min(start + CHUNK_SIZE, len(cand))
             vecs = np.asarray(_emb_mmap[cand[start:end]], dtype=np.float32)
             all_scores[start:end] = vecs @ q
-        top_local = np.argsort(-all_scores)[:k]
+        take = min(pool_k, len(all_scores))
+        part = np.argpartition(-all_scores, take - 1)[:take]
+        top_local = part[np.argsort(-all_scores[part])]
         top_indices = [int(cand[i]) for i in top_local]
         score_map = {int(cand[i]): float(all_scores[i]) for i in top_local}
         return _fetch_sqlite_recipes(top_indices, score_map)
 
     best_indices = np.empty(0, dtype=np.int64)
     best_scores = np.empty(0, dtype=np.float32)
-    fetch_k = k + (1 if exclude_row_idx is not None else 0)
     for start in range(0, _index_count, CHUNK_SIZE):
         end = min(start + CHUNK_SIZE, _index_count)
         vecs = np.asarray(_emb_mmap[start:end], dtype=np.float32)
         chunk_scores = vecs @ q
-        if exclude_row_idx is not None and start <= exclude_row_idx < end:
-            chunk_scores[exclude_row_idx - start] = -np.inf
-        take = min(fetch_k, len(chunk_scores))
+        take = min(pool_k, len(chunk_scores))
         part = np.argpartition(-chunk_scores, take - 1)[:take]
         cand_idx = part + start
         cand_sc = chunk_scores[part]
 
         merged_idx = np.concatenate([best_indices, cand_idx])
         merged_sc = np.concatenate([best_scores, cand_sc])
-        order = np.argsort(-merged_sc)[:k]
+        order = np.argsort(-merged_sc)[:pool_k]
         best_indices = merged_idx[order]
         best_scores = merged_sc[order]
 
@@ -338,29 +371,33 @@ def top_k(
     query_vec: np.ndarray,
     k: int,
     required_terms: list[str] | None = None,
-    exclude_row_idx: int | None = None,
+    exclude_ids: set[int] | None = None,
+    exclude_names: list[str] | None = None,
+    dedupe_names: bool = True,
 ) -> list[dict]:
     k = max(1, min(k, 10))
     allowed = [t for t in (required_terms or []) if t in DIETARY_FILTERS]
+    ex_ids = {int(i) for i in (exclude_ids or set()) if i is not None}
+    ex_canon = {canonical_name(n) for n in (exclude_names or []) if n} if dedupe_names else set()
+    pool_k = max(k * 30, 150) if (dedupe_names or ex_ids) else k
 
     if _db_path is not None and _emb_mmap is not None:
-        return _top_k_sqlite(query_vec, k, allowed, exclude_row_idx=exclude_row_idx)
+        raw_candidates = _top_k_sqlite(query_vec, min(pool_k, _index_count), allowed)
+        if dedupe_names or ex_ids:
+            return _select_distinct(raw_candidates, k, ex_ids, ex_canon)
+        return raw_candidates[:k]
 
-    scores = (final @ query_vec).copy()
-    if exclude_row_idx is not None and 0 <= exclude_row_idx < len(scores):
-        scores[exclude_row_idx] = -np.inf
+    scores = final @ query_vec
     if allowed:
         req_set = set(allowed)
-        candidate_indices = [
-            i for i, ts in enumerate(_term_sets) if i != exclude_row_idx and req_set.issubset(ts)
-        ]
+        candidate_indices = [i for i, ts in enumerate(_term_sets) if req_set.issubset(ts)]
         if not candidate_indices:
             return []
         cand_arr = np.array(candidate_indices, dtype=np.int64)
-        order = np.argsort(-scores[cand_arr])[:k]
+        order = np.argsort(-scores[cand_arr])[: min(pool_k, len(cand_arr))]
         top_indices = cand_arr[order]
     else:
-        top_indices = np.argsort(-scores)[:k]
+        top_indices = np.argsort(-scores)[: min(pool_k, len(scores))]
 
     results = []
     for i in top_indices:
@@ -372,7 +409,9 @@ def top_k(
             "search_terms": sorted(list(row["search_terms"])) if "search_terms" in row else [],
             "score": round(float(scores[int(i)]), 3),
         })
-    return results
+    if dedupe_names or ex_ids:
+        return _select_distinct(results, k, ex_ids, ex_canon)
+    return results[:k]
 
 
 def get_recipe_count() -> int:

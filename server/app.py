@@ -115,6 +115,7 @@ def chat(req: ChatRequest):
         intent = query_info["intent"]
         filters = query_info.get("filters") or []
         matches: list[dict] = []
+        matched_recipes_out: list[dict] = []
         matched_satisfies_filters = True
         not_found_name = None
         low_ingredients_match = None
@@ -125,7 +126,7 @@ def chat(req: ChatRequest):
             ingredients = query_info.get("ingredients") or []
             if name and ingredients:
                 vec = embed_recipe(name, ingredients)
-                results = top_k(vec, req.k, required_terms=filters)
+                results = top_k(vec, req.k, required_terms=filters, exclude_names=[name])
             elif name:
                 matches, matched_satisfies_filters = lookup_recipes_by_name(
                     name, required_terms=filters, limit=MAX_LOOKUP_MATCHES
@@ -133,18 +134,29 @@ def chat(req: ChatRequest):
                 if matches:
                     query_info["matched_recipe"] = matches[0]["name"]
                     query_info["matched_count"] = len(matches)
+                    matched_recipes_out = [
+                        {
+                            "id": m.get("id"),
+                            "name": m["name"],
+                            "ingredients": m["ingredients"],
+                            "search_terms": m["search_terms"],
+                        }
+                        for m in matches
+                    ]
                     if len(matches) == 1 and len(matches[0]["ingredients"]) < MIN_INGREDIENTS_FOR_SOLO_MATCH:
                         query_info["low_ingredients"] = True
                         low_ingredients_match = matches[0]
                     else:
                         vec = embed_recipes_mean(matches)
-                        if matched_satisfies_filters:
-                            matched_out = matches[0]
-                            neighbors = top_k(vec, max(0, req.k - 1), required_terms=filters) if req.k > 1 else []
-                            neighbors = [n for n in neighbors if n.get("id") != matched_out.get("id")][: max(0, req.k - 1)]
-                            results = [matched_out] + neighbors
-                        else:
-                            results = top_k(vec, req.k, required_terms=filters)
+                        exclude_ids = {m["id"] for m in matches if m.get("id") is not None}
+                        exclude_names = [m["name"] for m in matches]
+                        results = top_k(
+                            vec,
+                            req.k,
+                            required_terms=filters,
+                            exclude_ids=exclude_ids,
+                            exclude_names=exclude_names,
+                        )
                 else:
                     query_info["not_found"] = True
                     not_found_name = name
@@ -158,8 +170,7 @@ def chat(req: ChatRequest):
             messages,
             results,
             filters=filters,
-            matched_name=matches[0]["name"] if matches else None,
-            matched_count=len(matches),
+            matched_recipes=matched_recipes_out,
             matched_satisfies_filters=matched_satisfies_filters,
             not_found_name=not_found_name,
             needs_dish=bool(query_info.get("needs_dish")),
@@ -169,6 +180,7 @@ def chat(req: ChatRequest):
         return {
             "reply": reply,
             "query": query_info,
+            "matched_recipes": matched_recipes_out,
             "results": results,
         }
     except Exception:

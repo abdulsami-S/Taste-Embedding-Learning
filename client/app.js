@@ -151,8 +151,64 @@ function renderRecipeCards(results, container) {
   container.appendChild(cardsContainer);
 }
 
+function renderMatchedRecipes(matchedRecipes, container) {
+  if (!matchedRecipes || matchedRecipes.length === 0) return;
+
+  const box = document.createElement("div");
+  box.className = "history-item";
+  box.style.marginTop = "0.6rem";
+  box.style.background = "var(--cream)";
+  box.style.textAlign = "left";
+
+  const label = document.createElement("div");
+  label.className = "history-preview";
+  label.style.fontWeight = "600";
+  label.style.marginBottom = "0.35rem";
+  label.textContent = `Matched recipes used (${matchedRecipes.length}):`;
+  box.appendChild(label);
+
+  const chips = document.createElement("div");
+  chips.className = "answer-meta";
+  chips.style.margin = "0";
+  chips.style.flexWrap = "wrap";
+  chips.style.gap = "0.35rem";
+
+  let showAll = false;
+  const renderChips = () => {
+    chips.innerHTML = "";
+    const list = !showAll && matchedRecipes.length > 6 ? matchedRecipes.slice(0, 6) : matchedRecipes;
+    list.forEach(m => {
+      const chip = document.createElement("span");
+      chip.className = "meta-chip";
+      chip.style.fontSize = "0.75rem";
+      chip.style.padding = "0.2rem 0.5rem";
+      chip.textContent = m.name;
+      chips.appendChild(chip);
+    });
+    if (matchedRecipes.length > 6) {
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.textContent = showAll ? "Show less" : `+${matchedRecipes.length - 6} more`;
+      toggle.style.background = "none";
+      toggle.style.border = "none";
+      toggle.style.color = "var(--forest)";
+      toggle.style.cursor = "pointer";
+      toggle.style.textDecoration = "underline";
+      toggle.style.fontSize = "0.75rem";
+      toggle.addEventListener("click", () => {
+        showAll = !showAll;
+        renderChips();
+      });
+      chips.appendChild(toggle);
+    }
+  };
+  renderChips();
+  box.appendChild(chips);
+  container.appendChild(box);
+}
+
 // Renders a single message bubble (user or assistant)
-function renderMessage(role, content, results = null) {
+function renderMessage(role, content, results = null, matchedRecipes = null) {
   const wrapper = document.createElement("div");
   wrapper.style.marginBottom = "1rem";
   wrapper.style.display = "flex";
@@ -179,8 +235,16 @@ function renderMessage(role, content, results = null) {
   bubble.textContent = content;
   wrapper.appendChild(bubble);
 
+  // Append matched recipes separately above recommendation cards
+  if (matchedRecipes && matchedRecipes.length > 0) {
+    const matchedWrapper = document.createElement("div");
+    matchedWrapper.style.width = "100%";
+    renderMatchedRecipes(matchedRecipes, matchedWrapper);
+    wrapper.appendChild(matchedWrapper);
+  }
+
   // Append recipe cards if provided by assistant
-  if (results) {
+  if (results && results.length > 0) {
     const cardsWrapper = document.createElement("div");
     cardsWrapper.style.width = "100%";
     renderRecipeCards(results, cardsWrapper);
@@ -225,7 +289,7 @@ async function sendMessage(text) {
 
     const data = await response.json();
     chatHistory.push({ role: "assistant", content: data.reply });
-    renderMessage("assistant", data.reply, data.results);
+    renderMessage("assistant", data.reply, data.results, data.matched_recipes);
 
   } catch (err) {
     console.error(err);

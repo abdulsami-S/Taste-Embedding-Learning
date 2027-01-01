@@ -117,14 +117,22 @@ The 10,000-recipe sample contains 0 dosa recipes, and all 5 nearest neighbors ar
 
 ---
 
-## 🌐 Web App & API
+## 🌐 Web App & Search
 
 A lightweight FastAPI backend (`server/`) + vanilla HTML/CSS/JS frontend (`client/`).
 
-- **Endpoints:** `GET /health`, `POST /similar` (name + ingredients, `k` in `1–10`), `POST /chat` (multi-turn history, `user` max 500 chars, `assistant` max 4,000 chars).
-- **Modes:** Works out of the box with no API key (`LLM_PROVIDER=none`), returning formatted matches. Optionally set `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` in `.env` for Claude-powered intent classification and summaries.
-- **Dietary filtering:** Detects `vegetarian`, `vegan`, and `gluten-free` in chat messages and filters results to recipes containing those exact `search_terms` (replying clearly if nothing matches).
-- **UI:** Shows raw cosine similarity scores (`Similarity: 0.74`, not `"% Match"`), recipe cards with expandable ingredients, up to 4 tag chips, example prompts, and a **Find Similar Recipe** form.
+### How search works
+- **Larger search index (`src/build_search_index.py`):** Builds a separate, memory-mapped `float16` vector file (`search_embeddings.npy`) and SQLite metadata DB (`search_index.db`) from `data/raw/recipes.csv` without altering the 10k train/val/test split or reported metrics. Set `INDEX_DIR` to point the server at it (e.g., on another drive); if unset, `server/retrieval.py` falls back to `data/processed/`. On this machine, a **100,000-recipe random sample** (`seed=42`, ~97.7 MB vectors + ~31.1 MB SQLite) is used instead of all 494,963 recipes due to RAM (7.91 GB) and CPU encoding speed (~116 rec/s; full build ~75 min).
+- **Generic dish lookup (no LLM required):** `server/chat.py` strips generic request phrases (e.g., *"recipes similar to"*, *"something like a"*) and dietary words (`vegetarian`, `vegan`, `gluten-free`) to extract the dish name. `server/retrieval.py` finds the best whole-word match in recipe titles (preferring exact match, then shortest title, then alphabetical order; checking dietary-filtered matches first when a filter is requested). It embeds that matched recipe's name + ingredients, lists the matched recipe first (`1.000`), and returns the closest neighbors.
+- **Explicit ingredients & unknown dishes:** Messages in `"Dish: ing1, ing2"` format skip lookup and embed directly. If no recipe matches and no ingredients are provided, the app asks for ingredients (or a dish name) instead of returning unrelated matches.
+- **Endpoints & UI:** `GET /health`, `POST /similar` (`k` in `1–10`), `POST /chat` (`user` max 500 chars, `assistant` max 4,000 chars). Works with `LLM_PROVIDER=none` by default, or optional `LLM_PROVIDER=anthropic` + `ANTHROPIC_API_KEY`. The UI displays raw cosine similarity (`Similarity: 0.74`), expandable ingredients, up to 4 tag chips, and a **Find Similar Recipe** form.
+
+### Search limitations
+- Because the 100k index is a random sample (not the full 494,963 recipes), rare dishes may still be missing and prompt you for ingredients.
+- Name lookup is a single generic word-boundary match ranked by exactness and title length (no typo correction, synonyms, or popularity ranking), and duplicate recipe names exist in Food.com.
+- Embeddings in the larger index are stored as `float16` for memory efficiency, introducing negligible rounding differences vs. `float32`.
+- Dietary filters (`vegetarian`, `vegan`, `gluten-free`) rely solely on dataset `search_terms` tags and are **not allergy-safe**.
+- Run `python -m unittest tests/test_search_chat.py -v` (with `INDEX_DIR` set if using the larger index) to verify `dosa`, `recipes similar to dosa`, `burger`, `vegetarian burger`, and unknown-dish handling.
 
 ---
 
@@ -165,7 +173,20 @@ python src/setup_data.py
 
 This runs the full pipeline in order (`prepare_data` → `embed_recipes` → `evaluate` → `train_taste_model` → `compare_learned` → `blend_eval` → `final_report` → `visualize`).
 
-### 3. Configure `.env` (optional) and start the web app
+### 3. Build a larger search index (optional, recommended)
+
+To search more than the 10k evaluation set without changing any train/val/test metrics:
+
+```bash
+python src/build_search_index.py --out-dir /path/to/index --sample 100000
+```
+
+Use `--sample 0` for the full 494,963-recipe dataset on faster hardware. Point the server at it with `INDEX_DIR`:
+
+- **macOS / Linux:** `INDEX_DIR=/path/to/index uvicorn server.app:app --reload --port 8000`
+- **Windows (PowerShell):** `$env:INDEX_DIR="D:\TasteEmbeddingIndex"; uvicorn server.app:app --reload --port 8000`
+
+### 4. Configure `.env` (optional) and start the web app
 
 Copy `.env.example` to `.env` (`cp` on macOS/Linux, `Copy-Item` on Windows) only if you want Anthropic Claude chat. Then run:
 
@@ -204,7 +225,8 @@ Taste-Embedding-Learning/
 ├── server/          # app.py, chat.py, retrieval.py
 ├── data/            # raw/recipes.csv and processed/ (git-ignored)
 ├── notebooks/       # data_exploration.ipynb
-├── src/             # utils.py, setup_data.py, projector.py, pipeline scripts, recommend.py
+├── src/             # utils.py, setup_data.py, build_search_index.py, projector.py, pipeline scripts, recommend.py
+├── tests/           # test_search_chat.py
 └── results/         # model_config.json, CSVs, PNG figures, taste_projector.pt
 ```
 

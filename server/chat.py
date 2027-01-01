@@ -195,9 +195,20 @@ def generate_reply(
     matched_satisfies_filters: bool = True,
     not_found_name: str | None = None,
     needs_dish: bool = False,
+    low_ingredients_match: dict | None = None,
 ) -> str:
     if intent == "other":
         return "I can only help you find recipes! Try telling me some ingredients you have or a dish you'd like to make."
+
+    if low_ingredients_match is not None and not results:
+        ings = low_ingredients_match.get("ingredients") or []
+        ing_desc = f"({', '.join(ings)})" if ings else "(none listed)"
+        name = low_ingredients_match["name"]
+        return (
+            f'The only match I found is "{name}", which has only {len(ings)} ingredient(s) {ing_desc} — '
+            "too few for reliable similarity search. "
+            f'Please share more ingredients (for example: "{name}: ingredient 1, ingredient 2, ingredient 3").'
+        )
 
     if needs_dish and not results:
         return (

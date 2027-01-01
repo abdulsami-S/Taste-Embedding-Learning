@@ -161,7 +161,7 @@ def _fetch_sqlite_recipes(indices: list[int], scores: dict[int, float]) -> list[
 
 def _rank_name_matches(query_lower: str, candidates: list[dict], limit: int) -> list[dict]:
     """Generic word-boundary name match: prefer exact match, then shorter name, then alpha."""
-    pattern = re.compile(rf"\b{re.escape(query_lower)}\b", flags=re.IGNORECASE)
+    pattern = re.compile(rf"(?<!\w){re.escape(query_lower)}(?!\w)", flags=re.IGNORECASE)
     filtered = [c for c in candidates if pattern.search(c["name"])]
     filtered.sort(
         key=lambda c: (

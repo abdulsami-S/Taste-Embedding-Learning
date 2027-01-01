@@ -27,6 +27,7 @@ CLIENT_DIR = PROJECT_ROOT / "client"
 
 USER_MSG_MAX_LEN = 500
 ASSISTANT_MSG_MAX_LEN = 4000
+MIN_INGREDIENTS_FOR_SOLO_MATCH = 3
 
 
 @asynccontextmanager
@@ -116,6 +117,7 @@ def chat(req: ChatRequest):
         matches: list[dict] = []
         matched_satisfies_filters = True
         not_found_name = None
+        low_ingredients_match = None
 
         results = []
         if intent == "recommend":
@@ -131,14 +133,18 @@ def chat(req: ChatRequest):
                 if matches:
                     query_info["matched_recipe"] = matches[0]["name"]
                     query_info["matched_count"] = len(matches)
-                    vec = embed_recipes_mean(matches)
-                    if matched_satisfies_filters:
-                        matched_out = matches[0]
-                        neighbors = top_k(vec, max(0, req.k - 1), required_terms=filters) if req.k > 1 else []
-                        neighbors = [n for n in neighbors if n.get("id") != matched_out.get("id")][: max(0, req.k - 1)]
-                        results = [matched_out] + neighbors
+                    if len(matches) == 1 and len(matches[0]["ingredients"]) < MIN_INGREDIENTS_FOR_SOLO_MATCH:
+                        query_info["low_ingredients"] = True
+                        low_ingredients_match = matches[0]
                     else:
-                        results = top_k(vec, req.k, required_terms=filters)
+                        vec = embed_recipes_mean(matches)
+                        if matched_satisfies_filters:
+                            matched_out = matches[0]
+                            neighbors = top_k(vec, max(0, req.k - 1), required_terms=filters) if req.k > 1 else []
+                            neighbors = [n for n in neighbors if n.get("id") != matched_out.get("id")][: max(0, req.k - 1)]
+                            results = [matched_out] + neighbors
+                        else:
+                            results = top_k(vec, req.k, required_terms=filters)
                 else:
                     query_info["not_found"] = True
                     not_found_name = name
@@ -157,6 +163,7 @@ def chat(req: ChatRequest):
             matched_satisfies_filters=matched_satisfies_filters,
             not_found_name=not_found_name,
             needs_dish=bool(query_info.get("needs_dish")),
+            low_ingredients_match=low_ingredients_match,
         )
 
         return {

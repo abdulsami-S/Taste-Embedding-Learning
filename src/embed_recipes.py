@@ -1,14 +1,14 @@
-from pathlib import Path
 import numpy as np
 import pandas as pd
-from sentence_transformers import SentenceTransformer
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-PROCESSED_DIR = PROJECT_ROOT / "data" / "processed"
-MODEL_NAME = "all-MiniLM-L6-v2"
+try:
+    from src.utils import PROCESSED_DIR, ensure_dirs, load_base_model
+except ImportError:
+    from utils import PROCESSED_DIR, ensure_dirs, load_base_model
 
+ensure_dirs()
 df = pd.read_pickle(PROCESSED_DIR / "recipes_10k.pkl")
-model = SentenceTransformer(MODEL_NAME)
+model = load_base_model()
 
 for version in ["text_A", "text_B"]:
     vectors = model.encode(

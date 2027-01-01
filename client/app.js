@@ -21,6 +21,19 @@ const similarIngredients = document.getElementById("similar-ingredients");
 const similarResults = document.getElementById("similar-results");
 const similarSubmitBtn = document.getElementById("similar-submit-btn");
 
+async function readErrorDetail(response) {
+  try {
+    const body = await response.json();
+    if (typeof body.detail === "string") return body.detail;
+    if (Array.isArray(body.detail) && body.detail.length > 0) {
+      return body.detail.map(item => item.msg || String(item)).join("; ");
+    }
+  } catch (_) {
+    // Non-JSON error response
+  }
+  return `Server returned HTTP ${response.status}.`;
+}
+
 // Toggles the loading state for the chat
 function setLoading(isLoading) {
   if (isLoading) {
@@ -46,7 +59,7 @@ function resetChat() {
 // Renders the recipe cards below an assistant message
 function renderRecipeCards(results, container) {
   if (!results || results.length === 0) return;
-  
+
   const cardsContainer = document.createElement("div");
   cardsContainer.style.marginTop = "0.75rem";
   cardsContainer.style.display = "flex";
@@ -58,18 +71,19 @@ function renderRecipeCards(results, container) {
     card.className = "history-item";
     card.style.textAlign = "left";
 
-    // Title and Match Score
+    // Title and cosine similarity score
     const titleRow = document.createElement("div");
     titleRow.className = "history-question";
-    
+
     const titleSpan = document.createElement("span");
     titleSpan.textContent = recipe.name;
-    
+
     const scoreSpan = document.createElement("span");
     scoreSpan.style.float = "right";
     scoreSpan.style.color = "var(--forest)";
-    scoreSpan.textContent = Math.round(recipe.score * 100) + "% Match";
-    
+    scoreSpan.title = "Cosine similarity between blended embeddings (-1 to 1)";
+    scoreSpan.textContent = "Similarity: " + Number(recipe.score).toFixed(2);
+
     titleRow.appendChild(titleSpan);
     titleRow.appendChild(scoreSpan);
     card.appendChild(titleRow);
@@ -77,11 +91,11 @@ function renderRecipeCards(results, container) {
     // Ingredients List
     const ingPreview = document.createElement("div");
     ingPreview.className = "history-preview";
-    
+
     const ingredients = recipe.ingredients || [];
     let showAll = false;
     const ingText = document.createElement("span");
-    
+
     const updateIngText = () => {
       if (ingredients.length > 8 && !showAll) {
         ingText.textContent = "Ingredients: " + ingredients.slice(0, 8).join(", ") + "... ";
@@ -109,7 +123,7 @@ function renderRecipeCards(results, container) {
       });
       ingPreview.appendChild(toggleBtn);
     }
-    
+
     card.appendChild(ingPreview);
 
     // Tags
@@ -118,7 +132,7 @@ function renderRecipeCards(results, container) {
       tagsContainer.className = "answer-meta";
       tagsContainer.style.marginTop = "0.5rem";
       tagsContainer.style.marginBottom = "0";
-      
+
       const tags = recipe.search_terms.slice(0, 4);
       tags.forEach(tag => {
         const chip = document.createElement("span");
@@ -133,12 +147,68 @@ function renderRecipeCards(results, container) {
 
     cardsContainer.appendChild(card);
   });
-  
+
   container.appendChild(cardsContainer);
 }
 
+function renderMatchedRecipes(matchedRecipes, container) {
+  if (!matchedRecipes || matchedRecipes.length === 0) return;
+
+  const box = document.createElement("div");
+  box.className = "history-item";
+  box.style.marginTop = "0.6rem";
+  box.style.background = "var(--cream)";
+  box.style.textAlign = "left";
+
+  const label = document.createElement("div");
+  label.className = "history-preview";
+  label.style.fontWeight = "600";
+  label.style.marginBottom = "0.35rem";
+  label.textContent = `Matched recipes used (${matchedRecipes.length}):`;
+  box.appendChild(label);
+
+  const chips = document.createElement("div");
+  chips.className = "answer-meta";
+  chips.style.margin = "0";
+  chips.style.flexWrap = "wrap";
+  chips.style.gap = "0.35rem";
+
+  let showAll = false;
+  const renderChips = () => {
+    chips.innerHTML = "";
+    const list = !showAll && matchedRecipes.length > 6 ? matchedRecipes.slice(0, 6) : matchedRecipes;
+    list.forEach(m => {
+      const chip = document.createElement("span");
+      chip.className = "meta-chip";
+      chip.style.fontSize = "0.75rem";
+      chip.style.padding = "0.2rem 0.5rem";
+      chip.textContent = m.name;
+      chips.appendChild(chip);
+    });
+    if (matchedRecipes.length > 6) {
+      const toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.textContent = showAll ? "Show less" : `+${matchedRecipes.length - 6} more`;
+      toggle.style.background = "none";
+      toggle.style.border = "none";
+      toggle.style.color = "var(--forest)";
+      toggle.style.cursor = "pointer";
+      toggle.style.textDecoration = "underline";
+      toggle.style.fontSize = "0.75rem";
+      toggle.addEventListener("click", () => {
+        showAll = !showAll;
+        renderChips();
+      });
+      chips.appendChild(toggle);
+    }
+  };
+  renderChips();
+  box.appendChild(chips);
+  container.appendChild(box);
+}
+
 // Renders a single message bubble (user or assistant)
-function renderMessage(role, content, results = null) {
+function renderMessage(role, content, results = null, matchedRecipes = null) {
   const wrapper = document.createElement("div");
   wrapper.style.marginBottom = "1rem";
   wrapper.style.display = "flex";
@@ -148,7 +218,7 @@ function renderMessage(role, content, results = null) {
   bubble.className = "answer-text";
   bubble.style.display = "inline-block";
   bubble.style.whiteSpace = "pre-wrap";
-  
+
   if (role === "user") {
     wrapper.style.alignItems = "flex-end";
     bubble.style.background = "var(--sage-pale)";
@@ -165,8 +235,16 @@ function renderMessage(role, content, results = null) {
   bubble.textContent = content;
   wrapper.appendChild(bubble);
 
+  // Append matched recipes separately above recommendation cards
+  if (matchedRecipes && matchedRecipes.length > 0) {
+    const matchedWrapper = document.createElement("div");
+    matchedWrapper.style.width = "100%";
+    renderMatchedRecipes(matchedRecipes, matchedWrapper);
+    wrapper.appendChild(matchedWrapper);
+  }
+
   // Append recipe cards if provided by assistant
-  if (results) {
+  if (results && results.length > 0) {
     const cardsWrapper = document.createElement("div");
     cardsWrapper.style.width = "100%";
     renderRecipeCards(results, cardsWrapper);
@@ -180,38 +258,42 @@ function renderMessage(role, content, results = null) {
 // Sends the user message to the API and handles the response
 async function sendMessage(text) {
   if (!text.trim()) return;
-  
+
   examplePrompts.style.display = "none";
   warningMsg.classList.add("hidden");
-  
+
   renderMessage("user", text);
   chatHistory.push({ role: "user", content: text });
-  
+
   setLoading(true);
   chatContainer.scrollTop = chatContainer.scrollHeight;
-  
+
   try {
     const payload = {
       messages: chatHistory.slice(-10),
       k: 5
     };
-    
+
     const response = await fetch(`${API_BASE}/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
-    
+
     if (!response.ok) {
-      throw new Error(`Server error: ${response.status}`);
+      const detail = await readErrorDetail(response);
+      chatHistory.pop();
+      renderMessage("assistant", `Request failed (${response.status}): ${detail}`);
+      return;
     }
-    
+
     const data = await response.json();
     chatHistory.push({ role: "assistant", content: data.reply });
-    renderMessage("assistant", data.reply, data.results);
-    
+    renderMessage("assistant", data.reply, data.results, data.matched_recipes);
+
   } catch (err) {
     console.error(err);
+    chatHistory.pop();
     renderMessage("assistant", "I couldn't reach the server. Is it running on port 8000?");
   } finally {
     setLoading(false);
@@ -247,30 +329,38 @@ similarForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const name = similarName.value.trim();
   const ings = similarIngredients.value.split(",").map(i => i.trim()).filter(i => i);
-  
+
   if (!name || ings.length === 0) return;
-  
+
   similarSubmitBtn.disabled = true;
   similarSubmitBtn.textContent = "Searching...";
   similarResults.innerHTML = "";
-  
+  similarResults.style.color = "";
+
   try {
     const response = await fetch(`${API_BASE}/similar`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: name, ingredients: ings, k: 5 })
     });
-    
+
     if (!response.ok) {
-      throw new Error(`Server error: ${response.status}`);
+      const detail = await readErrorDetail(response);
+      similarResults.textContent = `Request failed (${response.status}): ${detail}`;
+      similarResults.style.color = "var(--danger)";
+      return;
     }
-    
+
     const data = await response.json();
+    if (!data.results || data.results.length === 0) {
+      similarResults.textContent = "No matching recipes found.";
+      return;
+    }
     renderRecipeCards(data.results, similarResults);
-    
+
   } catch (err) {
     console.error(err);
-    similarResults.textContent = "Error fetching similar recipes. Is the server running?";
+    similarResults.textContent = "I couldn't reach the server. Is it running on port 8000?";
     similarResults.style.color = "var(--danger)";
   } finally {
     similarSubmitBtn.disabled = false;

@@ -1,4 +1,4 @@
-version,category_match@10,label_overlap@10 (Jaccard)
-text_A,0.6047600000000001,0.3602475665445665
-text_B,0.6102,0.3773883885558886
+version,category_match@10,"label_overlap@10 (Jaccard, all search_terms)"
+text_A,0.51637,0.3362364264901765
+text_B,0.53598,0.3584965958485959
 random (chance),0.18013121999999998,
